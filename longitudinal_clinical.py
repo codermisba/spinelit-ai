@@ -334,15 +334,16 @@ def assess_longitudinal_clinical(
         return fallback
 
     facts = build_facts(profile, mri_findings)
-    try:
-        from llm import make_client
-        client = make_client(provider)
-        answer = client.complete_json(
-            PROMPT.format(facts=json.dumps(facts, indent=2, default=str)),
-            response_schema=RESPONSE_SCHEMA,
-        )
-    except Exception as exc:  # noqa: BLE001 - optional LLM; deterministic stays
-        fallback.errors.append(f"{type(exc).__name__}: {exc}")
+    import llm
+    answer, client, used_provider, provider_errors = llm.complete_with_fallback(
+        PROMPT.format(facts=json.dumps(facts, indent=2, default=str)),
+        response_schema=RESPONSE_SCHEMA,
+        provider=provider,
+        as_json=True,
+    )
+    if provider_errors:
+        fallback.errors.extend(provider_errors)
+    if client is None:
         return fallback
 
     if not isinstance(answer, dict):
@@ -404,9 +405,10 @@ def assess_longitudinal_clinical(
         limitations=limitations,
         report_text=report,
         disclaimer=DISCLAIMER,
-        source=(provider or "").strip().lower() or "llm",
+        source=used_provider or "llm",
         llm_used=True,
         llm_model=getattr(client, "model", None),
         numeric_model_available=False,
         overall_risk=None,
+        errors=list(fallback.errors),
     )

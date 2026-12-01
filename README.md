@@ -75,7 +75,7 @@ and writes a radiologist-style report — where every finding carries a
 
 | Agent / module | File | Role |
 |---|---|---|
-| LLM backend | `llm.py` | Gemini free API / local Ollama client (stdlib only) |
+| LLM backend | `llm.py` | Gemini + OpenRouter free fallback / local Ollama client (stdlib only) |
 | Schemas | `schemas.py` | shared typed data contracts (each agent in/out) |
 | Calibration | `calibration.py` | raw confidence -> calibrated probability |
 | Vision engine | `vision_engine.py` | imaging model agent -> `EvidenceCard` |
@@ -104,16 +104,22 @@ pip install -r requirements.txt
 
 ### Set up the LLM (agents)
 
-Get a free key at https://aistudio.google.com/apikey then set:
+Get a free Gemini key at https://aistudio.google.com/apikey and, optionally,
+a free OpenRouter key at https://openrouter.ai/keys. Set on the host (never in
+the frontend):
 
 ```bash
 # PowerShell
 $env:GEMINI_API_KEY="YOUR_KEY"
+$env:OPENROUTER_API_KEY="YOUR_KEY"   # fallback when Gemini is overloaded
 # or add to your environment so config.py reads it
 ```
 
-Options in [`config.py`](config.py): `LLM_PROVIDER = "gemini"` (default,
-recommended) or `"ollama"` for a fully local model.
+`llm.complete_with_fallback()` tries Gemini first, then OpenRouter's
+`openrouter/free` router (free models only by default), then lets the caller
+use deterministic text. Options in [`config.py`](config.py):
+`LLM_PROVIDER = "gemini"` (default), `"openrouter"`, or `"ollama"` for a fully
+local model.
 
 ---
 
@@ -245,8 +251,8 @@ frontend over HTTPS:
 - `POST /api/analyze` — multipart `file` upload → annotated overlay
   (data-URL PNG), the input MRI as a data URL, U-Net segmentation overlay,
   Grad-CAM overlay, per-level DDD table, detections with their source, a
-  grounded plain-language `explanation` (LLM when `GEMINI_API_KEY` is set,
-  otherwise deterministic), report and model version
+  grounded plain-language `explanation` (LLM via Gemini then OpenRouter when a
+  key is set, otherwise deterministic), report and model version
 - `POST /api/longitudinal/clinical` — clinical-only or MRI-enriched longitudinal
   LLM report (severity band, outlook, precautions, medication topics to discuss)
 - `GET  /api/segmentation/samples` — real held-out segmentation overlays for

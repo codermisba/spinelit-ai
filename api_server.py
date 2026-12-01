@@ -9,7 +9,8 @@ Face Spaces / Render / any uvicorn host).
 Endpoints
 ---------
 GET  /                  service metadata + docs pointer
-GET  /api/health        {status, vision, registry, gemini_configured}
+GET  /api/health        {status, vision, registry, gemini_configured,
+                         openrouter_configured}
 POST /api/analyze       (multipart/form-data) -> AnalyzeResponse
 
 Model registry / retraining
@@ -161,6 +162,17 @@ def _gemini_configured() -> bool:
     except Exception:  # noqa: BLE001
         pass
     return bool(os.environ.get("GEMINI_API_KEY"))
+
+
+def _openrouter_configured() -> bool:
+    if os.environ.get("OPENROUTER_API_KEY"):
+        return True
+    try:
+        from config import _load_dotenv
+        _load_dotenv()
+    except Exception:  # noqa: BLE001
+        pass
+    return bool(os.environ.get("OPENROUTER_API_KEY"))
 
 
 # ------------------------------------------------------------------
@@ -354,6 +366,7 @@ def root():
         "vision": engine.status(),
         "registry": weights.cache_config_summary(),
         "gemini_configured": _gemini_configured(),
+        "openrouter_configured": _openrouter_configured(),
     }
 
 
@@ -460,6 +473,7 @@ def health():
         "registry": weights.cache_config_summary(),
         "mock_fallback_allowed": ALLOW_MOCK_FALLBACK,
         "gemini_configured": _gemini_configured(),
+        "openrouter_configured": _openrouter_configured(),
     }
 
 

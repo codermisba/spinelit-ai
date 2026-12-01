@@ -294,8 +294,13 @@ IMAGE_EXTENSIONS = (
 # ==========================================================
 
 # --- LLM backend -------------------------------------------------
-# "gemini"  : Google Gemini free API (needs GEMINI_API_KEY) - recommended
-# "ollama"  : Local Ollama server (needs a running `ollama serve`)
+# "gemini"     : Google Gemini free API (needs GEMINI_API_KEY)
+# "openrouter" : OpenRouter free-model router (needs OPENROUTER_API_KEY)
+# "ollama"     : Local Ollama server (needs a running `ollama serve`)
+#
+# Callers use `llm.complete_with_fallback()`: try the requested provider first,
+# then the other configured hosted providers, then deterministic text.  This
+# avoids a single free-tier outage (e.g. Gemini 503) breaking a report.
 LLM_PROVIDER = "gemini"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
@@ -303,6 +308,24 @@ GEMINI_MODEL = "gemini-3.6-flash"   # current free-tier multimodal model
 GEMINI_REST_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
 )
+
+# OpenRouter's `openrouter/free` slug routes each request to an available
+# free model and retries other free models when one is busy.  A few known
+# free slugs are kept as a second layer if the router itself has a bad model.
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
+OPENROUTER_FALLBACK_MODELS = [
+    m.strip() for m in os.environ.get(
+        "OPENROUTER_FALLBACK_MODELS",
+        "nvidia/nemotron-3.5-lightning:free,google/gemma-4-31b-it:free",
+    ).split(",") if m.strip()
+]
+OPENROUTER_REST_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_APP_URL = os.environ.get(
+    "OPENROUTER_APP_URL", "https://spine-mri-api.onrender.com")
+OPENROUTER_APP_TITLE = os.environ.get(
+    "OPENROUTER_APP_TITLE", "Spine-LIT API")
+OPENROUTER_MAX_TOKENS = 900
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_MODEL = "llama3.2:3b"          # local fallback (no API key needed)

@@ -627,7 +627,9 @@ $("lngRun").addEventListener("click", async () => {
     setLngStatus(
       "Done — " + (b.mri_findings_used ? "MRI findings included" : "clinical inputs only") +
       " · concern band: " + (b.severity_band || "indeterminate") +
-      ((b.errors || []).length ? " · LLM fallback used" : ""),
+      (b.llm_used
+        ? " · LLM via " + (b.source || "provider")
+        : ((b.errors || []).length ? " · LLM fallback used" : "")),
       "ok"
     );
   } catch (err) {

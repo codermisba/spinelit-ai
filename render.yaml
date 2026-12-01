@@ -19,6 +19,10 @@ services:
         value: MisbaShaikh/spine-severity
       - key: HF_TOKEN
         sync: false          # paste in the Render dashboard (never in Git)
+      - key: OPENROUTER_API_KEY
+        sync: false          # free key from openrouter.ai/keys; never in Git
+      - key: OPENROUTER_MODEL
+        value: "openrouter/free"  # free-model router with automatic retries
       # Small free instances: one thread + no Xet keeps RAM and CPU predictable.
       - key: HF_HUB_DISABLE_XET
         value: "1"

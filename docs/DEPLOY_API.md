@@ -144,7 +144,8 @@ build-log URLs. Re-run it after any code change to redeploy.
    |---|---|---|
    | `MODEL_ID` | `you/spine-severity` | the model repo id (after publishing) |
    | `HF_TOKEN` | `hf_...` | secret, needed for private model repos |
-   | `GEMINI_API_KEY` | `AIza...` | optional; enables the LLM report and explanation |
+   | `GEMINI_API_KEY` | `AIza...` | optional; primary LLM for report/explanation |
+   | `OPENROUTER_API_KEY` | `sk-or-...` | optional; free-model fallback when Gemini is overloaded |
    | `API_KEYS` | `key1,key2` | optional; protects the endpoint |
    | `ALLOW_MOCK_FALLBACK` | *(unset)* | demo-without-weights only |
 
@@ -220,7 +221,8 @@ Service metadata (name, version, endpoints, model status, registry info).
   },
   "registry": {...},
   "mock_fallback_allowed": false,
-  "gemini_configured": true
+  "gemini_configured": true,
+  "openrouter_configured": true
 }
 ```
 
@@ -271,7 +273,7 @@ Fields:
 |---|---|---|---|
 | `file` | image | required | sagittal lumbar MRI (JPEG/PNG) |
 | `use_llm` | string | `"true"` | `"true"/"false"` — LLM report **and** explanation (falls back to deterministic text when no key/LLM) |
-| `provider` | string | `""` | e.g. `"gemini"` |
+| `provider` | string | `""` | preferred backend: `gemini`, `openrouter`, `ollama`; empty = server config |
 | `case_id` | string | `""` | optional case label |
 | `clinical` | string | `"{}"` | JSON `{age, sex, pain_score, symptoms:{...}}` |
 | `spondy_predictions` | string | `"[]"` | JSON list of spondylolisthesis inputs |
@@ -306,10 +308,10 @@ Success `200` returns the `AnalyzeResponse` JSON with:
 - `gradcam` (`{available, ...}`),
 - `ddd_available` (false whenever Pfirrmann labels were absent at training),
 - `explanation` (`{text, source, llm_used, model, error}`; `source` is
-  `"gemini"`/provider when the LLM produced the prose, otherwise
+  `"gemini"` or `"openrouter"` when the LLM produced the prose, otherwise
   `"deterministic"`. Both modes use only the model evidence and never invent
-  findings; when the LLM call fails, the deterministic text is returned with
-  the error recorded),
+  findings; provider failures are recorded in `error`, and deterministic text
+  is returned only if every provider fails),
 - `model_status` (which checkpoint/version produced this result),
 - `mock_vision: false`.
 
@@ -420,7 +422,12 @@ verify the exact weights being served at all times.
 
 - Set `API_KEYS` if the endpoint is public; frontends must send the key in
   `X-Api-Key` or `Authorization: Bearer`.
-- `GEMINI_API_KEY` lives only on the host (never in the repo / frontend).
+- `GEMINI_API_KEY` and `OPENROUTER_API_KEY` live only on the host (never in the
+  repo / frontend). `render.yaml` declares the OpenRouter key as `sync: false`;
+  set it in the Render dashboard.
+- The LLM chain is Gemini → OpenRouter `openrouter/free` → deterministic text.
+  Free tiers can still rate-limit; the report never invents findings during an
+  outage. `/api/health` reports `gemini_configured` and `openrouter_configured`.
 - Model repos on the Hub: make them private until finished, or gate access,
   and only pull IDs you control.
 - CORS default `*` suits a public app; set `CORS_ORIGINS` to your frontend

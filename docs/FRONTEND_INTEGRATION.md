@@ -91,13 +91,15 @@ async function warmUp() {
   },
   "registry": { "...": "internal weight-resolution details" },
   "mock_fallback_allowed": false,
-  "gemini_configured": false
+  "gemini_configured": false,
+  "openrouter_configured": false
 }
 ```
 
 Use `vision.loaded` to gate analysis, `vision.ddd_available` to hide the
-per-level table when the checkpoint has no DDD head, and `gemini_configured`
-to explain which kind of explanation you will receive.
+per-level table when the checkpoint has no DDD head, and
+`gemini_configured` / `openrouter_configured` to explain which kind of
+explanation you will receive.
 
 ### `POST /api/analyze`
 
@@ -108,7 +110,7 @@ to explain which kind of explanation you will receive.
 | `file` | **yes** | file | MRI image (JPG/PNG, converted to RGB). |
 | `explain` | no | `"true"` / `"false"` | Compute Grad-CAM. Default `true`. |
 | `use_llm` | no | `"true"` / `"false"` | Ask for the LLM explanation. Default `true`; falls back to deterministic text when no key/LLM is available. |
-| `provider` | no | string | LLM backend (`gemini`, `ollama`). Empty = server config. |
+| `provider` | no | string | Preferred LLM backend (`gemini`, `openrouter`, `ollama`). Empty = server config; other hosted providers are tried on failure. |
 | `case_id` | no | string | Your case/patient reference. Echoed in `case.case_id`. |
 | `clinical` | no | JSON string | Optional context: `{"age": 54, "sex": "F", "symptoms": {...}, "image_quality": "good"}`. Send `{}` if unknown. |
 | `spondy_predictions` | no | JSON string | Optional list of spondylolisthesis predictions. Send `[]` if unused. |
@@ -207,12 +209,13 @@ Top-level fields:
 }
 ```
 
-- `source` is `"gemini"` (or another provider name) when the LLM produced the
-  text, otherwise `"deterministic"`.
+- `source` is the provider that actually wrote the text (`"gemini"` or
+  `"openrouter"`), otherwise `"deterministic"`.
 - `llm_used === false` means the text is the deterministic, evidence-grounded
   fallback. It is still real model output; only the prose is not LLM-generated.
-- If `error` is non-empty, show the deterministic text **and** a small note
-  such as "LLM unavailable — showing the model-based summary."
+- `error` can be non-empty even when `llm_used === true`: it records a provider
+  that failed before the fallback succeeded (e.g. Gemini 503 → OpenRouter).
+  Only show the "LLM unavailable" note when `llm_used === false`.
 
 ---
 
@@ -243,7 +246,7 @@ Multipart fields:
 | `clinical` | no | JSON string | Clinical profile (see below). Default `{}`. |
 | `years_ahead` | no | string | Horizon context, `0`–`10`. Default `"5"`. It is **not** converted into a numeric prediction. |
 | `use_llm` | no | `"true"`/`"false"` | LLM narrative; falls back to deterministic text on failure. Default `true`. |
-| `provider` | no | string | `gemini` or `ollama`; empty = server config. |
+| `provider` | no | string | Preferred backend (`gemini`, `openrouter`, `ollama`); empty = server config. Gemini → OpenRouter → deterministic fallback. |
 
 `clinical` JSON example:
 
@@ -474,9 +477,11 @@ document.getElementById("go").onclick = async () => {
 
 ## 9. Notes for the backend/host owner
 
-- The explanation is `deterministic` unless `GEMINI_API_KEY` is set on the
-  host. Add it under the Render service → **Environment** to switch
-  `explanation.source` to `gemini` with no frontend change.
+- The explanation is `deterministic` unless a hosted LLM key is set. Add
+  `GEMINI_API_KEY` and/or `OPENROUTER_API_KEY` under Render → **Environment**.
+  The chain is Gemini → OpenRouter `openrouter/free` → deterministic text, and
+  `explanation.source` names the provider that actually answered. No frontend
+  change is needed.
 - Model weights live in the private HF repo `MisbaShaikh/spine-severity`;
   the host needs `HF_TOKEN` and `MODEL_ID` (see `render.yaml`).
 - To pin a different checkpoint, set `HF_HUB_REVISION` on the host.

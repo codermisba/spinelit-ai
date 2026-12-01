@@ -11,10 +11,11 @@ Two modes, both grounded in the evidence card (never invented):
     severity, calibrated P(DDD), segmentation, Grad-CAM).  Works with no API
     key and is what the hosted demo uses by default.
 
-``gemini`` (or another configured LLM provider)
+``llm`` (Gemini, then OpenRouter free models)
     The same facts are sent to the LLM with a strict "use only these facts,
-    no diagnosis / no treatment advice" instruction.  Any failure degrades to
-    the deterministic text and records the error.
+    no diagnosis / no treatment advice" instruction.  A Gemini outage tries
+    OpenRouter; only if every provider fails does it degrade to the
+    deterministic text and record the error.
 
 The returned dict is what ``/api/analyze`` exposes as ``explanation``::
 
@@ -231,27 +232,26 @@ def build_explanation(
     if not use_llm:
         return out
 
-    try:
-        from llm import make_client
-        client = make_client(provider)
-        generated = client.complete_text(
-            PROMPT.format(facts=json.dumps(facts, indent=2, default=str))
-        ).strip()
-    except Exception as exc:  # noqa: BLE001 - optional; deterministic stays
-        out["error"] = f"{type(exc).__name__}: {exc}"
+    import llm
+    generated, client, used_provider, provider_errors = llm.complete_with_fallback(
+        PROMPT.format(facts=json.dumps(facts, indent=2, default=str)),
+        provider=provider,
+    )
+    if client is None:
+        out["error"] = " | ".join(provider_errors) or "No LLM provider available."
         return out
 
-    if not generated:
-        out["error"] = "LLM returned an empty explanation."
+    if provider_errors:
+        out["error"] = " | ".join(provider_errors)
+    if not isinstance(generated, str) or not generated.strip():
+        out["error"] = (out["error"] + " | " if out["error"] else "") + \
+            "LLM returned an empty explanation."
         return out
 
     out.update({
-        "text": generated,
-        "source": (provider or "").strip().lower() or "llm",
+        "text": generated.strip(),
+        "source": used_provider or "llm",
         "llm_used": True,
         "model": getattr(client, "model", None),
     })
-    # ``source`` should name the backend even when the caller passed nothing.
-    if out["source"] in ("", "llm"):
-        out["source"] = type(client).__name__.replace("Client", "").lower() or "llm"
     return out

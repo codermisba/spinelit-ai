@@ -8,8 +8,14 @@ Supported backends (chosen via `config.LLM_PROVIDER`):
 
 - "gemini": Google Gemini free API (REST over stdlib `urllib`).
             Set GEMINI_API_KEY. Best accuracy / reliability for agents.
+- "openrouter": OpenRouter free-model router (OpenAI-compatible REST).
+                Set OPENROUTER_API_KEY. Uses `openrouter/free`, which retries
+                other free models when one is busy. Good fallback for Gemini.
 - "ollama": Local Ollama server (JSON-over-HTTP, no API key).
             Requires a running `ollama serve` + a pulled model.
+
+Use `complete_with_fallback()` for user-facing text: it tries Gemini, then
+OpenRouter, then lets the caller fall back to deterministic text.
 
 Both backends expose a uniform `LLMClient` interface:
 
@@ -37,6 +43,13 @@ from config import (
     LLM_TIMEOUT,
     OLLAMA_HOST,
     OLLAMA_MODEL,
+    OPENROUTER_API_KEY,
+    OPENROUTER_APP_TITLE,
+    OPENROUTER_APP_URL,
+    OPENROUTER_FALLBACK_MODELS,
+    OPENROUTER_MAX_TOKENS,
+    OPENROUTER_MODEL,
+    OPENROUTER_REST_URL,
 )
 
 
@@ -191,14 +204,132 @@ class OllamaClient(_BaseClient):
         return result.get("response", "")
 
 
+class OpenRouterClient(_BaseClient):
+    """OpenRouter client that defaults to free models only.
+
+    ``openrouter/free`` is OpenRouter's free-model router: it picks an
+    available free model and retries others when one is overloaded. A short
+    list of known free slugs is kept as a second layer in case the router
+    itself returns an unusable response.
+    """
+
+    def __init__(self, api_key: str | None = None, model: str | None = None,
+                 fallback_models: list[str] | None = None):
+        live_key = os.environ.get("OPENROUTER_API_KEY", "")
+        self.api_key = (api_key or live_key or OPENROUTER_API_KEY).strip()
+        if not self.api_key:
+            raise LLMConfigError(
+                "OPENROUTER_API_KEY is not set. Create a free key at "
+                "https://openrouter.ai/keys and set it on the host."
+            )
+        self.model = model or os.environ.get("OPENROUTER_MODEL", OPENROUTER_MODEL)
+        fallbacks = (
+            list(fallback_models)
+            if fallback_models is not None
+            else list(OPENROUTER_FALLBACK_MODELS)
+        )
+        self.models: list[str] = []
+        for candidate in [self.model, *fallbacks]:
+            if candidate and candidate not in self.models:
+                self.models.append(candidate)
+
+    def _chat(self, prompt: str, response_schema: str | None = None) -> str:
+        payload: dict = {
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": self.temperature,
+            "max_tokens": OPENROUTER_MAX_TOKENS,
+        }
+        if response_schema:
+            # OpenRouter accepts OpenAI-style JSON mode on chat completions.
+            payload["response_format"] = {"type": "json_object"}
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": OPENROUTER_APP_URL,
+            "X-OpenRouter-Title": OPENROUTER_APP_TITLE,
+        }
+        errors: list[str] = []
+        for model in self.models:
+            body = dict(payload, model=model)
+            request = urllib.request.Request(
+                OPENROUTER_REST_URL,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=LLM_TIMEOUT) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                text = data["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")
+                errors.append(f"{model}: HTTP {exc.code}: {detail[:300]}")
+                # Auth/quota errors will not be fixed by trying another model.
+                if exc.code in (401, 402, 403):
+                    break
+                continue
+            except (urllib.error.URLError, KeyError, IndexError,
+                    TypeError, ValueError) as exc:
+                errors.append(f"{model}: {type(exc).__name__}: {exc}")
+                continue
+
+            if not isinstance(text, str) or not text.strip():
+                errors.append(f"{model}: empty response")
+                continue
+            self.model = model  # report the model that actually answered
+            return text
+
+        raise LLMConfigError(
+            "OpenRouter free models unavailable: " + " | ".join(errors)
+        )
+
+
 def make_client(provider: str | None = None) -> _BaseClient:
     """Factory returning the configured LLM client for an agent."""
     provider = (provider or LLM_PROVIDER).strip().lower()
     if provider == "gemini":
         return GeminiClient()
+    if provider == "openrouter":
+        return OpenRouterClient()
     if provider == "ollama":
         return OllamaClient()
     raise LLMConfigError(f"Unknown LLM_PROVIDER: {provider!r}")
+
+
+def _provider_order(provider: str | None = None) -> list[str]:
+    """Requested provider first, then hosted fallbacks, de-duplicated."""
+    requested = (provider or LLM_PROVIDER).strip().lower()
+    order: list[str] = []
+    for name in (requested, "gemini", "openrouter"):
+        if name and name not in order:
+            order.append(name)
+    return order
+
+
+def complete_with_fallback(
+    prompt: str,
+    response_schema: str | None = None,
+    provider: str | None = None,
+    as_json: bool = False,
+) -> tuple[object | None, _BaseClient | None, str | None, list[str]]:
+    """Try each provider in turn; never raise on individual provider failure.
+
+    Returns ``(result, client, provider_name, errors)``. ``client`` is ``None``
+    when every provider failed, so callers can degrade to deterministic text.
+    """
+    errors: list[str] = []
+    for name in _provider_order(provider):
+        try:
+            client = make_client(name)
+            result = (
+                client.complete_json(prompt, response_schema=response_schema)
+                if as_json else client.complete_text(prompt)
+            )
+            return result, client, name, errors
+        except Exception as exc:  # noqa: BLE001 - try the next provider
+            errors.append(f"{name}: {type(exc).__name__}: {exc}")
+    return None, None, None, errors
 
 
 if __name__ == "__main__":
