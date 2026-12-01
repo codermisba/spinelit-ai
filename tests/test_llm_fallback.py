@@ -10,6 +10,8 @@ import io
 import json
 import urllib.error
 
+import pytest
+
 import llm
 from longitudinal_clinical import assess_longitudinal_clinical
 from schemas import ClinicalLongitudinalInput
@@ -52,7 +54,9 @@ def test_openrouter_defaults_to_free_router_with_json_mode(monkeypatch):
     ) == {"ok": True}
     assert seen[0]["model"] == "openrouter/free"
     assert seen[0]["response_format"] == {"type": "json_object"}
-    assert seen[0]["max_tokens"] > 0
+    # Free models spend reasoning tokens from this same budget; keep it high.
+    assert seen[0]["max_tokens"] >= 3000
+    assert seen[0]["reasoning"] == {"effort": "minimal"}
 
 
 def test_openrouter_retries_another_free_model_on_503(monkeypatch):
@@ -73,7 +77,46 @@ def test_openrouter_retries_another_free_model_on_503(monkeypatch):
     client = llm.make_client("openrouter")
     assert client.complete_text("hello") == "done"
     assert models[0] == "openrouter/free"
-    assert models[1] == "nvidia/nemotron-3.5-lightning:free"
+    assert models[1] == "google/gemma-4-31b-it:free"
+
+
+def test_openrouter_reports_reasoning_budget_diagnostics(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    def fake_urlopen(request, timeout=None):
+        return _Response({
+            "model": "nvidia/nemotron-3.5-lightning:free",
+            "choices": [{"finish_reason": "length",
+                         "message": {"content": ""}}],
+            "usage": {
+                "completion_tokens": 302,
+                "completion_tokens_details": {"reasoning_tokens": 301},
+            },
+        })
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+
+    client = llm.make_client("openrouter")
+    with pytest.raises(llm.LLMConfigError) as exc:
+        client.complete_text("hello")
+    message = str(exc.value)
+    assert "finish_reason=length" in message
+    assert "reasoning_tokens=301" in message
+    assert "empty content" in message
+
+
+def test_openrouter_surfaces_error_inside_200_response(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    def fake_urlopen(request, timeout=None):
+        return _Response({"error": {"code": 429, "message": "rate limited"}})
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+
+    client = llm.OpenRouterClient(api_key="test-key", fallback_models=[])
+    with pytest.raises(llm.LLMConfigError) as exc:
+        client.complete_text("hello")
+    assert "rate limited" in str(exc.value)
 
 
 def test_fallback_chain_reports_provider_that_answered(monkeypatch):
@@ -99,6 +142,36 @@ def test_fallback_chain_reports_provider_that_answered(monkeypatch):
     assert isinstance(client, OpenRouterUp)
     assert used == "openrouter"
     assert errors and errors[0].startswith("gemini:")
+
+
+def test_failed_provider_is_skipped_for_following_agent_calls(monkeypatch):
+    calls: list[str] = []
+
+    class GeminiDown:
+        model = "gemini-3.6-flash"
+
+        def complete_text(self, prompt):
+            calls.append("gemini")
+            raise RuntimeError("Gemini API error 503")
+
+    class OpenRouterUp:
+        model = "openrouter/free"
+
+        def complete_text(self, prompt):
+            calls.append("openrouter")
+            return "ok"
+
+    def fake_make_client(provider=None):
+        return GeminiDown() if provider == "gemini" else OpenRouterUp()
+
+    monkeypatch.setattr(llm, "make_client", fake_make_client)
+
+    first = llm.complete_with_fallback("hello")
+    second = llm.complete_with_fallback("hello")
+    assert first[2] == "openrouter"
+    assert second[2] == "openrouter"
+    assert calls == ["gemini", "openrouter", "openrouter"]
+    assert any(error.startswith("gemini: skipped") for error in second[3])
 
 
 def test_clinical_mode_uses_openrouter_when_gemini_is_down(monkeypatch):

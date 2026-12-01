@@ -257,13 +257,6 @@ class ReportGenerator:
 
     def _call_llm(self, case: StructuredCase,
                   result: DecisionSupportResult) -> Optional[DecisionSupportReport]:
-        try:
-            from llm import make_client  # lazy to keep module import cheap
-            client = make_client(self.provider)
-        except Exception as exc:  # noqa: BLE001 - not configured etc.
-            result.errors.append(f"LLM unavailable: {exc}")
-            return None
-
         prompt = (
             SYSTEM_PROMPT
             + "\n\n"
@@ -275,10 +268,18 @@ class ReportGenerator:
             )
         )
 
-        try:
-            raw = client.complete_json(prompt, response_schema=REPORT_RESPONSE_SCHEMA)
-        except Exception as exc:  # noqa: BLE001
-            result.errors.append(f"LLM call failed: {exc}")
+        import llm  # lazy to keep module import cheap
+        raw, _client, _used, provider_errors = llm.complete_with_fallback(
+            prompt,
+            response_schema=REPORT_RESPONSE_SCHEMA,
+            provider=self.provider,
+            as_json=True,
+        )
+        if raw is None:
+            result.errors.append(
+                "LLM unavailable: "
+                + (" | ".join(provider_errors) or "no provider")
+            )
             return None
 
         return _parse_report(raw)

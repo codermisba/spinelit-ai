@@ -7,12 +7,16 @@ tolerant JSON decoder using the LLMClient.
 
 from __future__ import annotations
 
-from llm import LLMConfigError, make_client
+import llm
 from llm import _extract_json
 
 
 class AgentError(RuntimeError):
     """Raised when an agent cannot complete its task."""
+
+
+def _no_provider_message(errors: list[str]) -> str:
+    return " | ".join(errors) or "No LLM provider available."
 
 
 def run_json_agent(
@@ -26,22 +30,19 @@ def run_json_agent(
 
     Returns the parsed Python object (dict/list) or raises AgentError.
     """
-    try:
-        client = make_client(provider)
-    except LLMConfigError as exc:
-        raise AgentError(str(exc)) from exc
-    if temperature is not None:
-        client.temperature = temperature
-
     prompt = (
         f"{role_description}\n\n"
         f"Return your answer as VALID JSON only (no markdown fences, no "
         f"extra prose).\n\nTASK:\n{task}"
     )
+    generated, _client, _used, errors = llm.complete_with_fallback(
+        prompt, provider=provider, as_json=False, temperature=temperature
+    )
+    if generated is None:
+        raise AgentError(_no_provider_message(errors))
     try:
-        raw = client.complete_text(prompt)
-        return _extract_json(raw)
-    except (ValueError, LLMConfigError) as exc:
+        return _extract_json(generated)
+    except ValueError as exc:
         raise AgentError(str(exc)) from exc
 
 
@@ -51,16 +52,12 @@ def run_text_agent(
     provider: str | None = None,
     temperature: float | None = None,
 ) -> str:
-    try:
-        client = make_client(provider)
-    except LLMConfigError as exc:
-        raise AgentError(str(exc)) from exc
-    if temperature is not None:
-        client.temperature = temperature
     prompt = (
         f"{role_description}\n\nTASK:\n{task}"
     )
-    try:
-        return client.complete_text(prompt)
-    except LLMConfigError as exc:
-        raise AgentError(str(exc)) from exc
+    generated, _client, _used, errors = llm.complete_with_fallback(
+        prompt, provider=provider, as_json=False, temperature=temperature
+    )
+    if generated is None:
+        raise AgentError(_no_provider_message(errors))
+    return generated.strip() if isinstance(generated, str) else str(generated)

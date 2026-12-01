@@ -11,6 +11,15 @@ def cfg():
     return PipelineConfig.get()
 
 
+@pytest.fixture(autouse=True)
+def clear_llm_provider_failures():
+    """Keep provider cooldowns from leaking between tests."""
+    import llm
+    llm.reset_provider_failures()
+    yield
+    llm.reset_provider_failures()
+
+
 class FakeLLMClient:
     """Drop-in for llm.make_client() used by ReportGenerator._call_llm."""
 

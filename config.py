@@ -310,14 +310,16 @@ GEMINI_REST_URL = (
 )
 
 # OpenRouter's `openrouter/free` slug routes each request to an available
-# free model and retries other free models when one is busy.  A few known
-# free slugs are kept as a second layer if the router itself has a bad model.
+# free model.  Most free models use reasoning tokens, which count against the
+# output budget; a small budget returns finish_reason="length" with no visible
+# content.  Keep a generous cap, cap reasoning effort, and retry non-router
+# free slugs if the router still returns an unusable response.
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
 OPENROUTER_FALLBACK_MODELS = [
     m.strip() for m in os.environ.get(
         "OPENROUTER_FALLBACK_MODELS",
-        "nvidia/nemotron-3.5-lightning:free,google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it:free,liquid/lfm-3-1.7b:free",
     ).split(",") if m.strip()
 ]
 OPENROUTER_REST_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -325,7 +327,19 @@ OPENROUTER_APP_URL = os.environ.get(
     "OPENROUTER_APP_URL", "https://spine-mri-api.onrender.com")
 OPENROUTER_APP_TITLE = os.environ.get(
     "OPENROUTER_APP_TITLE", "Spine-LIT API")
-OPENROUTER_MAX_TOKENS = 900
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+OPENROUTER_MAX_TOKENS = _env_int("OPENROUTER_MAX_TOKENS", 3000)
+OPENROUTER_TIMEOUT = _env_int("OPENROUTER_TIMEOUT", 30)
+OPENROUTER_REASONING_EFFORT = os.environ.get(
+    "OPENROUTER_REASONING_EFFORT", "minimal").strip().lower()
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_MODEL = "llama3.2:3b"          # local fallback (no API key needed)
