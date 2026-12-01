@@ -19,6 +19,14 @@ from schemas import EvidenceCard, LevelFinding
 client = TestClient(app)
 
 
+def test_each_request_gets_fresh_llm_provider_attempts():
+    import llm
+    llm._mark_provider_failed("gemini")
+    assert llm._provider_recently_failed("gemini") is True
+    assert client.get("/api/health").status_code == 200
+    assert llm._provider_recently_failed("gemini") is False
+
+
 @pytest.fixture
 def missing_checkpoint(monkeypatch, tmp_path):
     """Force a deterministic 'no model available' state.

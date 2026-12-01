@@ -62,7 +62,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Form, Header, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -118,6 +118,19 @@ app.add_middleware(
     allow_headers=["*"],
     allow_credentials=False,
 )
+
+
+@app.middleware("http")
+async def _reset_llm_failures(request: Request, call_next):
+    """Scope provider cooldowns to one request, not the process lifetime.
+
+    A cooldown stops one outage from being retried by every agent in a
+    multi-agent request.  A later request must get a fresh attempt.
+    """
+    import llm
+    llm.reset_provider_failures()
+    return await call_next(request)
+
 
 _ENGINE: Optional[vision_engine.VisionEngine] = None
 _ENGINE_LOCK = threading.Lock()
