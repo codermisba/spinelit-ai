@@ -79,8 +79,9 @@ returns **503** by design — it never invents results.
 - `api_server.py` — FastAPI app (`/`, `/api/health`, `/api/analyze`, `/ui`,
   `/integration`, `/docs`, `/api/segmentation/samples`)
 - `examples/frontend_demo.html` — single-page frontend served at `/ui`
-- `docs/FRONTEND_INTEGRATION.md` — integration guide served at `/integration`
 - `explanation.py` — grounded LLM/deterministic explanation of the model output
+- `longitudinal_clinical.py` — image-optional LLM longitudinal assessment
+- `docs/FRONTEND_INTEGRATION.md` — integration guide served at `/integration`
 - `Dockerfile` — CPU-torch image (works on HF Spaces **and** Render)
 - `weights.py` — HF Hub model registry + auto-download
 - `publish_model.py` — upload retrained weights to the Hub
@@ -322,6 +323,28 @@ Errors:
 - `400` malformed image or invalid JSON field,
 - `401` missing/invalid API key (only when `API_KEYS` is configured),
 - `503` no vision model available and mock not requested.
+
+### `POST /api/longitudinal/clinical` (multipart/form-data)
+Image-optional longitudinal mode. Ask the user first whether they have an MRI.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `file` | no | MRI image. Omit for clinical-only mode. With a file, real vision findings are added as LLM context. |
+| `clinical` | no | JSON `{age, sex, pain_scale, pain_years, symptoms_text, symptoms:{numbness,tingling,weakness,radiation,red_flags}, years_ahead}` |
+| `years_ahead` | no | `"0"`–`"10"`; context only, never converted into a numeric prediction |
+| `use_llm` | no | `"true"`/`"false"`; falls back to deterministic text if the LLM is unavailable |
+
+Returns `summary`, `severity_band` (`low|moderate|high|indeterminate`, a
+transparent heuristic), `patterns_to_discuss`, `trajectory`, `precautions`,
+`medication_topics`, optional `mri_findings`, `report_text`, `disclaimer`,
+`limitations`, `rationale`, and provenance (`source`, `llm_used`, `llm_model`,
+`errors`). `overall_risk` is always `null` and `numeric_model_available`
+always `false`: this endpoint deliberately emits **no** probability,
+percentage, year-to-severe number, named drug or dose. With an MRI file but no
+loaded vision model it returns `503` instead of inventing findings.
+
+Full frontend contract, example and checklist: `GET /integration` →
+`docs/FRONTEND_INTEGRATION.md`.
 
 ### Frontend call (no SDK needed)
 ```js

@@ -14,8 +14,18 @@ This guide (always current): **https://spine-mri-api.onrender.com/integration**
 
 ## 1. What the API does
 
-Upload one midsagittal T2 lumbar MRI image. The API returns, in a single
-response:
+There are **two modes**. Ask the user first whether they have an MRI
+image/file:
+
+* **Yes — MRI + clinical** (`POST /api/analyze`): image model outputs plus a
+  clinical LLM explanation.
+* **No — clinical only** (`POST /api/longitudinal/clinical`): only the
+  patient-reported profile is used; no vision model is called.
+* **Yes — with longitudinal report** (`POST /api/longitudinal/clinical` with
+  an optional `file`): real MRI findings are added as context to the same
+  clinical report.
+
+For the MRI path, the API returns, in a single response:
 
 1. **Landmark localization** — 10 keypoints (5 vertebrae + 5 discs) with
    confidences.
@@ -206,6 +216,101 @@ Top-level fields:
 
 ---
 
+## 3b. `POST /api/longitudinal/clinical` (new clinical mode)
+
+This mode answers: *"Given these symptoms and history, what pattern is worth
+discussing, what is the qualitative outlook, what precautions make sense, and
+what medication questions should I ask a clinician?"*
+
+**Workflow:** ask the user "Do you have an MRI scan image/file?" first.
+
+| Answer | Call |
+|---|---|
+| **No** | `POST /api/longitudinal/clinical` with **no `file`**. Only clinical inputs are used. |
+| **Yes** | `POST /api/analyze` for image findings, and/or `POST /api/longitudinal/clinical` **with** `file` so MRI findings are included in the clinical report. |
+
+An uploaded MRI is analysed by the real vision model; the resulting text
+findings (levels, Pfirrmann grades, detections) are passed to the LLM as
+context. **Image pixels are never sent to the LLM.** If an MRI file is sent
+but the vision model is unavailable, the endpoint returns `503` rather than
+inventing findings; retry without the file for a clinical-only assessment.
+
+Multipart fields:
+
+| Field | Required | Type | Meaning |
+| --- | --- | --- | --- |
+| `file` | no | file | MRI image. Omit entirely for clinical-only mode. |
+| `clinical` | no | JSON string | Clinical profile (see below). Default `{}`. |
+| `years_ahead` | no | string | Horizon context, `0`–`10`. Default `"5"`. It is **not** converted into a numeric prediction. |
+| `use_llm` | no | `"true"`/`"false"` | LLM narrative; falls back to deterministic text on failure. Default `true`. |
+| `provider` | no | string | `gemini` or `ollama`; empty = server config. |
+
+`clinical` JSON example:
+
+```json
+{
+  "age": 42,
+  "sex": "female",
+  "pain_scale": 6.5,
+  "pain_years": 3,
+  "symptoms_text": "low back pain radiating into the left leg, numbness in the foot",
+  "symptoms": {
+    "numbness": true, "tingling": true, "weakness": false,
+    "radiation": true, "red_flags": false
+  }
+}
+```
+
+Accepted keys: `age`, `sex`, `pain_scale` (0–10), `pain_years`, `start_year`,
+`modality`, `symptoms_text`, `symptoms`, `years_ahead`. Free text is scanned
+for numbness, tingling, weakness, radiation and red-flag words as well.
+
+Response fields (extends the shared safety contract):
+
+| Field | Meaning |
+| --- | --- |
+| `summary` | Plain-language answer for the user. |
+| `severity_band` | `low` / `moderate` / `high` / `indeterminate`. A transparent heuristic on reported inputs, **not** a validated risk score. |
+| `patterns_to_discuss` | Symptom patterns to raise with a clinician. Never a confirmed disease. |
+| `trajectory` | Qualitative outlook only. |
+| `precautions` | General self-care and red-flag advice. |
+| `medication_topics` | Questions to ask a clinician about medicines. No drug names or doses. |
+| `mri_findings` | Findings derived from a real MRI when one was uploaded. |
+| `mri_findings_used`, `vision_used` | Whether the image branch ran. |
+| `report_text` | Full plain-language report, ready to display or store. |
+| `disclaimer`, `limitations`, `rationale` | Safety context and inputs used. |
+| `source`, `llm_used`, `llm_model`, `errors` | Provenance and fallback diagnostics. |
+| `numeric_model_available`, `overall_risk` | Always `false` / `null`. **No probability or year-to-severe number is produced.** |
+
+```js
+async function longitudinal({ file = null, clinical, useLlm = true }) {
+  const form = new FormData();
+  if (file) form.append("file", file);
+  form.append("clinical", JSON.stringify(clinical));
+  form.append("use_llm", useLlm ? "true" : "false");
+
+  const r = await fetch(`${API}/api/longitudinal/clinical`, {
+    method: "POST", body: form,
+  });
+  const body = await r.json();
+  if (!r.ok) throw new Error(`${r.status}: ${body.detail || "request failed"}`);
+  return body; // show body.summary + body.report_text
+}
+```
+
+Display rules for this mode:
+
+- Show `summary` first, then `patterns_to_discuss`, `trajectory`,
+  `precautions`, and `medication_topics`.
+- Show `report_text` in a collapsible "Full report" section.
+- Show `mri_findings` only when `mri_findings_used` is `true`.
+- Never turn `severity_band` into a percentage, grade, diagnosis, drug
+  recommendation or "you have X years left" statement. The API deliberately
+  does not return those numbers.
+- Always keep `disclaimer` visible.
+
+---
+
 ## 4. Rendering the result
 
 ```js
@@ -307,7 +412,7 @@ working reference frontend you can open to verify the live deployment.
 | `400` | Corrupt/unsupported image, or invalid `clinical` / `spondy_predictions` JSON | "That file could not be read. Upload a JPG or PNG MRI." |
 | `401` | `API_KEYS` is configured and the key is missing/wrong | "Not authorized." Do not retry. |
 | `422` | Missing `file` part (FastAPI validation) | "Please choose an image first." |
-| `503` | No vision model loaded on the host | "The model is not available right now." Include `body.model_status` in diagnostics. |
+| `503` | No vision model loaded on the host; also when an MRI file is sent to `/api/longitudinal/clinical` but the vision model is unavailable | "The model is not available right now." For the clinical mode, retry without a file. Include `body.model_status` in diagnostics. |
 | `5xx` / network | Host error, timeout, cold-start failure | Offer retry. First request may need up to 120 s. |
 
 Show `body.errors` and `body.validation_errors` in a collapsible diagnostics
@@ -327,6 +432,11 @@ panel, not in the main result.
 - [ ] Show the report `impression` and `disclaimer`; keep the research-prototype disclaimer visible.
 - [ ] If the host sets `API_KEYS`, send the key from a server-side proxy — never ship it in public JS.
 - [ ] Add a retry button for network/5xx errors.
+- [ ] Ask "Do you have an MRI image?" first; only call `/api/analyze` when the answer is yes.
+- [ ] For clinical-only users, call `/api/longitudinal/clinical` with no `file`.
+- [ ] If both are used, call `/api/longitudinal/clinical` with the MRI file so `mri_findings_used` is true.
+- [ ] Render `summary`, `patterns_to_discuss`, `trajectory`, `precautions` and `medication_topics` from the clinical mode; keep `disclaimer` visible.
+- [ ] Never display a percentage, grade, diagnosis, drug/dose, or "years to severe" from the clinical mode — the API does not produce them.
 - [ ] Do not derive treatment recommendations from the output.
 
 ---

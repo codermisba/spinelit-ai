@@ -35,7 +35,7 @@
   .grid.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   @media (max-width: 860px) { .grid.two { grid-template-columns: 1fr; } }
   label { display: block; font-weight: 600; margin: 12px 0 6px; font-size: 13px; }
-  input[type=file], input[type=text], input[type=number] {
+  input[type=file], input[type=text], input[type=number], textarea, select {
     width: 100%; background: var(--panel-2); color: var(--text);
     border: 1px solid var(--line); border-radius: 9px; padding: 10px;
   }
@@ -97,6 +97,13 @@
   .gallery a:hover { text-decoration: underline; }
   .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+  .answer {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px; line-height: 1.6; font-size: 14px;
+  }
+  .radio-row { display: flex; gap: 20px; flex-wrap: wrap; margin: 8px 0 12px; }
+  .radio-row label { display: flex; align-items: center; gap: 7px; margin: 0; font-weight: 500; }
+  ul.compact { margin: 6px 0 0; padding-left: 20px; line-height: 1.6; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -136,6 +143,74 @@
       <button id="reload" class="secondary">Reload segmentation gallery</button>
     </div>
     <div id="status"></div>
+  </section>
+
+  <section class="card" id="longitudinal">
+    <h2>1b · Longitudinal clinical assessment
+      <span id="lngBadge" class="badge"></span>
+    </h2>
+    <div class="note" style="margin-top:0">
+      First choose a path. If you have an MRI, its real findings are added to
+      the clinical inputs before the report is written. If not, only the
+      details you enter below are used. This is research decision support,
+      not a diagnosis.
+    </div>
+    <p style="font-weight:600;margin-top:14px">Do you have a recent MRI scan image/file?</p>
+    <div class="radio-row">
+      <label><input id="lngNo" type="radio" name="hasMri" value="no" checked> No — clinical details only</label>
+      <label><input id="lngYes" type="radio" name="hasMri" value="yes"> Yes — include MRI findings</label>
+    </div>
+    <div id="lngMriWrap" style="display:none">
+      <label for="lngFile">MRI image (JPG / PNG)</label>
+      <input id="lngFile" type="file" accept="image/*">
+    </div>
+    <div class="grid two">
+      <div><label for="lngAge">Age</label><input id="lngAge" type="number" min="1" max="110" placeholder="e.g. 42"></div>
+      <div>
+        <label for="lngSex">Sex</label>
+        <select id="lngSex">
+          <option value="">Not stated</option><option value="female">Female</option>
+          <option value="male">Male</option><option value="other">Other</option>
+        </select>
+      </div>
+      <div><label for="lngPain">Pain scale (0–10)</label><input id="lngPain" type="number" min="0" max="10" step="0.1" placeholder="e.g. 6"></div>
+      <div><label for="lngYears">Years of pain</label><input id="lngYears" type="number" min="0" max="60" step="0.5" placeholder="e.g. 3"></div>
+    </div>
+    <label for="lngSymptoms">Symptoms in your own words</label>
+    <textarea id="lngSymptoms" rows="2" placeholder="e.g. low back pain with pain into the leg, numbness in the foot"></textarea>
+    <div class="checks">
+      <label><input id="lngNumbness" type="checkbox"> Numbness</label>
+      <label><input id="lngTingling" type="checkbox"> Tingling</label>
+      <label><input id="lngWeakness" type="checkbox"> New weakness</label>
+      <label><input id="lngRadiation" type="checkbox"> Pain radiating to leg</label>
+      <label><input id="lngRedFlags" type="checkbox"> Red flags (bowel/bladder, fever, trauma)</label>
+    </div>
+    <div class="checks" style="margin-top:14px">
+      <label><input id="lngLlm" type="checkbox" checked> Use LLM narrative (falls back safely if unavailable)</label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="lngRun">Assess longitudinal outlook</button>
+    </div>
+    <div id="lngStatus" class="note"></div>
+
+    <div id="lngResult" style="display:none;margin-top:16px">
+      <h2>Plain-language answer</h2>
+      <div id="lngSummary" class="answer"></div>
+      <div class="grid two" style="margin-top:14px">
+        <div><h2 style="font-size:13px;color:var(--muted)">Patterns to discuss with a clinician</h2><ul id="lngPatterns" class="compact"></ul></div>
+        <div><h2 style="font-size:13px;color:var(--muted)">Qualitative trajectory</h2><div id="lngTrajectory" class="answer"></div></div>
+      </div>
+      <div class="grid two" style="margin-top:14px">
+        <div><h2 style="font-size:13px;color:var(--muted)">Precautions</h2><ul id="lngPrecautions" class="compact"></ul></div>
+        <div><h2 style="font-size:13px;color:var(--muted)">Medication topics for your clinician</h2><ul id="lngMeds" class="compact"></ul></div>
+      </div>
+      <div class="note" id="lngMriNote"></div>
+      <details style="margin-top:12px">
+        <summary>Full report (plain language)</summary>
+        <pre id="lngReport"></pre>
+      </details>
+      <div class="note" id="lngDisclaimer"></div>
+    </div>
   </section>
 
   <section id="results" style="display:none">
@@ -461,6 +536,106 @@ function renderResult(b) {
     null, 2
   );
 }
+
+function lngHasMri() {
+  const el = document.querySelector('input[name="hasMri"]:checked');
+  return el ? el.value : "no";
+}
+function toggleLngMri() {
+  $("lngMriWrap").style.display = lngHasMri() === "yes" ? "block" : "none";
+}
+document.querySelectorAll('input[name="hasMri"]').forEach(
+  el => el.addEventListener("change", toggleLngMri));
+toggleLngMri();
+
+function setLngStatus(text, kind) {
+  const el = $("lngStatus");
+  el.textContent = text || "";
+  el.style.color = kind === "error" ? "var(--bad)"
+    : kind === "ok" ? "var(--ok)" : "";
+}
+function fillList(id, items) {
+  const el = $(id);
+  el.innerHTML = "";
+  if (!(items || []).length) {
+    el.innerHTML = '<li class="empty">None reported.</li>';
+    return;
+  }
+  for (const text of items) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    el.appendChild(li);
+  }
+}
+function lngNumber(id) {
+  const raw = $(id).value.trim();
+  return raw === "" ? null : Number(raw);
+}
+
+$("lngRun").addEventListener("click", async () => {
+  const hasMri = lngHasMri();
+  const file = hasMri === "yes" ? $("lngFile").files[0] : null;
+  if (hasMri === "yes" && !file) {
+    setLngStatus("Choose the MRI file, or select 'No — clinical details only'.", "error");
+    return;
+  }
+
+  const clinical = {
+    age: lngNumber("lngAge"),
+    sex: $("lngSex").value,
+    pain_scale: lngNumber("lngPain"),
+    pain_years: lngNumber("lngYears"),
+    symptoms_text: $("lngSymptoms").value.trim(),
+    symptoms: {
+      numbness: $("lngNumbness").checked,
+      tingling: $("lngTingling").checked,
+      weakness: $("lngWeakness").checked,
+      radiation: $("lngRadiation").checked,
+      red_flags: $("lngRedFlags").checked,
+    },
+  };
+
+  const form = new FormData();
+  if (file) form.append("file", file);
+  form.append("clinical", JSON.stringify(clinical));
+  form.append("use_llm", $("lngLlm").checked ? "true" : "false");
+
+  $("lngRun").disabled = true;
+  setLngStatus("Preparing the longitudinal assessment…");
+  try {
+    const r = await fetch(baseUrl() + "/api/longitudinal/clinical",
+                          { method: "POST", body: form });
+    const b = await r.json();
+    if (!r.ok) throw new Error(b.detail || ("HTTP " + r.status));
+
+    $("lngResult").style.display = "block";
+    $("lngSummary").textContent = b.summary || "";
+    $("lngTrajectory").textContent = b.trajectory || "";
+    fillList("lngPatterns", b.patterns_to_discuss);
+    fillList("lngPrecautions", b.precautions);
+    fillList("lngMeds", b.medication_topics);
+    $("lngMriNote").textContent = b.mri_findings_used
+      ? "MRI findings included: " + (b.mri_findings || []).join(" · ")
+      : "No MRI was supplied; only the clinical details you entered were used.";
+    $("lngReport").textContent = b.report_text || "";
+    $("lngDisclaimer").textContent = b.disclaimer || "";
+    const badge = $("lngBadge");
+    badge.textContent = b.llm_used
+      ? "LLM · " + (b.llm_model || b.source || "gemini")
+      : "deterministic (grounded in your inputs)";
+    badge.className = "badge " + (b.llm_used ? "ok" : "");
+    setLngStatus(
+      "Done — " + (b.mri_findings_used ? "MRI findings included" : "clinical inputs only") +
+      " · concern band: " + (b.severity_band || "indeterminate") +
+      ((b.errors || []).length ? " · LLM fallback used" : ""),
+      "ok"
+    );
+  } catch (err) {
+    setLngStatus("Assessment failed: " + err.message, "error");
+  } finally {
+    $("lngRun").disabled = false;
+  }
+});
 
 $("run").addEventListener("click", async () => {
   const file = $("file").files[0];

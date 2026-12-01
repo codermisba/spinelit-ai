@@ -64,7 +64,7 @@ from typing import Optional
 from fastapi import Depends, FastAPI, File, Form, Header, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from PIL import Image
 
@@ -72,6 +72,11 @@ import weights
 from decision_support import run_decision_support
 from evidence_schemas import DecisionSupportResult
 from explanation import build_explanation
+from longitudinal_clinical import (
+    assess_longitudinal_clinical,
+    findings_from_evidence,
+)
+from schemas import ClinicalLongitudinalAssessment, ClinicalLongitudinalInput
 import vision_engine
 
 logging.basicConfig(level=logging.INFO)
@@ -344,8 +349,8 @@ def root():
         "openapi": "/openapi.json",
         "ui": "/ui",
         "frontend_integration": "/integration",
-        "endpoints": ["/api/health", "/api/analyze", "/ui", "/integration",
-                      "/api/segmentation/samples"],
+        "endpoints": ["/api/health", "/api/analyze", "/api/longitudinal/clinical",
+                      "/ui", "/integration", "/api/segmentation/samples"],
         "vision": engine.status(),
         "registry": weights.cache_config_summary(),
         "gemini_configured": _gemini_configured(),
@@ -585,6 +590,87 @@ async def analyze(
         provider=(provider or None),
     )
     return payload
+
+
+@app.post("/api/longitudinal/clinical",
+          response_model=ClinicalLongitudinalAssessment)
+async def longitudinal_clinical(
+    auth_success: dict = Depends(_require_api_key),
+    file: Optional[UploadFile] = File(None),
+    clinical: str = Form("{}"),
+    years_ahead: str = Form("5"),
+    use_llm: str = Form("true"),
+    provider: str = Form(""),
+):
+    """Longitudinal assessment from clinical inputs, optionally with MRI.
+
+    No file  -> clinical inputs only, vision engine is never touched.
+    With file -> real MRI findings are added as context, then the same clinical
+    LLM writes the report.  No image pixels are sent to the LLM.
+    """
+    if isinstance(auth_success, JSONResponse):
+        return auth_success
+
+    try:
+        raw = json.loads(clinical or "{}")
+    except json.JSONDecodeError as exc:
+        return JSONResponse(
+            status_code=400, content={"detail": f"Invalid clinical JSON: {exc}"})
+    if not isinstance(raw, dict):
+        return JSONResponse(
+            status_code=400, content={"detail": "clinical must be a JSON object"})
+
+    if years_ahead.strip():
+        try:
+            raw["years_ahead"] = float(years_ahead)
+        except ValueError:
+            return JSONResponse(
+                status_code=400, content={"detail": "years_ahead must be a number"})
+    try:
+        profile = ClinicalLongitudinalInput(**raw)
+    except ValidationError as exc:
+        return JSONResponse(
+            status_code=400, content={"detail": f"Invalid clinical inputs: {exc}"})
+
+    mri_findings: list[str] = []
+    vision_used = False
+    model_status: dict = {}
+    if file is not None and file.filename:
+        engine = _get_engine()
+        if not engine.available:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "An MRI file was provided but the vision model "
+                              "is not loaded. Retry without a file for a "
+                              "clinical-only assessment.",
+                    "model_status": engine.status(),
+                },
+            )
+        try:
+            image = Image.open(io.BytesIO(await file.read())).convert("RGB")
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                status_code=400, content={"detail": f"Bad MRI image: {exc}"})
+        result = await run_in_threadpool(
+            engine.analyze_full, image, file.filename or "", False)
+        mri_findings = findings_from_evidence(result["card"])
+        vision_used = True
+        model_status = engine.status()
+
+    assessment = await run_in_threadpool(
+        assess_longitudinal_clinical,
+        profile,
+        mri_findings,
+        use_llm.strip().lower() == "true",
+        (provider or None),
+    )
+    assessment.mri_findings = mri_findings
+    assessment.mri_findings_used = bool(mri_findings)
+    assessment.vision_used = vision_used
+    assessment.model_status = model_status
+    assessment.horizon_years = profile.years_ahead
+    return assessment
 
 
 # ------------------------------------------------------------------

@@ -247,6 +247,8 @@ frontend over HTTPS:
   Grad-CAM overlay, per-level DDD table, detections with their source, a
   grounded plain-language `explanation` (LLM when `GEMINI_API_KEY` is set,
   otherwise deterministic), report and model version
+- `POST /api/longitudinal/clinical` — clinical-only or MRI-enriched longitudinal
+  LLM report (severity band, outlook, precautions, medication topics to discuss)
 - `GET  /api/segmentation/samples` — real held-out segmentation overlays for
   the frontend test gallery
 - `GET  /ui` — bundled single-page frontend (`examples/frontend_demo.html`)
