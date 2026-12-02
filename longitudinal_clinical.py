@@ -58,21 +58,41 @@ RESPONSE_SCHEMA = {
     ],
 }
 
-PROMPT = """You write a plain-language longitudinal spine-symptom summary for a patient.
+PROMPT = """You write a detailed plain-language longitudinal spine-symptom summary for a patient.
 
 STRICT RULES:
-- Use ONLY the FACTS below. Never invent a disease, grade, date or medication.
+- Use ONLY the FACTS below. Never invent a disease, finding, date, medication
+  or detail the patient did not provide.
+- Clearly separate (a) what the patient reported, (b) what the MRI model output
+  says when mri_available is true, and (c) what is unknown. Never imply the MRI
+  model output is a radiologist's diagnosis.
 - Do NOT diagnose. Say "a pattern that may be worth discussing" instead of
   "you have" or "this confirms".
 - Do NOT state any number of years to severe, any percentage, any probability,
-  any grade, or any numeric risk score. Describe the trajectory qualitatively
-  (for example: "stable", "slowly changing", "may fluctuate").
+  any numeric risk score, or any future grade. Describe the trajectory
+  qualitatively (for example: "stable", "slowly changing", "may fluctuate").
+  Do not restate pain duration as a number of years either.
+- You may reference an MRI finding's level and reported grade ONLY as model
+  context, never as a prediction of what will happen.
 - Do NOT name any medication, dose, brand, supplement or prescription. The
-  medication section must only list topics to ask a clinician about.
+  medication section must only list questions to ask a clinician about.
 - If red flags are present, say the person should seek prompt clinical review.
 - End the summary by saying this is a research-prototype estimate that needs
   clinician review and is not a diagnosis.
-- 5 to 8 short sentences in `summary`, plain prose, no markdown, no bullets.
+- Be specific and accurate about the facts that ARE present, and explicit about
+  the important facts that are missing. Do not pad with generic reassurance.
+- `summary`: 8 to 12 sentences, plain prose, no markdown, no bullets. Cover:
+  the reported symptoms and their distribution; the reported pain level and
+  duration in qualitative terms; what the MRI context adds or does not add;
+  which everyday factors can influence the course; what cannot be concluded;
+  and the recommended next step with the red-flag advice.
+- `patterns_to_discuss`: 3 to 5 items. Each item names the observed pattern,
+  why a clinician may want to assess it, and what information would help.
+- `trajectory`: 3 to 4 sentences describing possible qualitative courses and
+  the modifiable factors that could affect them. No numbers, no probabilities.
+- `precautions`: 4 to 6 concrete, actionable items, including when to seek
+  urgent care.
+- `medication_topics`: 3 to 5 questions for a clinician. No drug names or doses.
 - Return VALID JSON with exactly these keys: summary, patterns_to_discuss,
   trajectory, precautions, medication_topics. All list values are strings.
 
@@ -81,9 +101,15 @@ FACTS:
 """
 
 # Text that must never reach the user in this mode.
+_WORD_NUMBERS = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)"
+)
 _FORBIDDEN_TEXT = [
-    (re.compile(r"\b\d+(?:\.\d+)?\s*%", re.I), "percentage/risk"),
-    (re.compile(r"\b\d+\s*(?:years?|yrs?)\b", re.I), "numeric timeline"),
+    (re.compile(rf"\b(?:\d+(?:\.\d+)?|{_WORD_NUMBERS})\s*(?:%|percent\b|per cent\b)", re.I),
+     "percentage/risk"),
+    (re.compile(rf"\b(?:\d+|{_WORD_NUMBERS})\s*(?:years?|yrs?)\b", re.I),
+     "numeric timeline"),
     (re.compile(r"\b\d+\s*(?:mg|ml|mcg|tablets?|capsules?|doses?)\b", re.I), "dose"),
     (re.compile(
         r"\b(?:ibuprofen|paracetamol|acetaminophen|naproxen|diclofenac|"
@@ -189,22 +215,52 @@ def _heuristic_band(facts: dict[str, Any]) -> tuple[str, list[str]]:
         reasons.append("pain radiating beyond the low back")
     if facts["age"] is not None and facts["age"] >= 60:
         reasons.append("older age group")
+    severe_findings: list[str] = []
     if facts["mri_available"]:
-        severe = [
+        severe_findings = [
             finding for finding in facts["mri_findings"]
-            if "IV" in finding or "V" in finding or "Severe" in finding
+            if re.search(r"\b(?:IV|V)\b", finding) or "Severe" in finding
         ]
-        if severe:
+        if severe_findings:
             reasons.append("MRI shows at least one severely graded level")
 
     if not reasons:
         return "indeterminate", ["not enough clinical detail to classify"]
-    weight = len(reasons) + (2 if flags["red_flags"] else 0)
+    weight = (
+        len(reasons)
+        + (2 if flags["red_flags"] else 0)
+        + (2 if severe_findings else 0)
+    )
     if weight >= 5:
         return "high", reasons
     if weight >= 2:
         return "moderate", reasons
     return "low", reasons
+
+
+def _reported_context(profile: ClinicalLongitudinalInput) -> list[str]:
+    """Qualitative descriptions of reported inputs, never a numeric timeline."""
+    context: list[str] = []
+    if profile.pain_scale is not None:
+        if profile.pain_scale >= 7:
+            context.append("a self-rated pain level in the high range")
+        elif profile.pain_scale >= 4:
+            context.append("a self-rated pain level in the moderate range")
+        else:
+            context.append("a self-rated pain level in the low range")
+    if profile.pain_years is not None:
+        if profile.pain_years < 1:
+            context.append("a recent onset of symptoms")
+        elif profile.pain_years < 5:
+            context.append("a symptom course lasting beyond the first few months")
+        else:
+            context.append("long-standing symptoms")
+    if profile.age is not None:
+        if profile.age >= 60:
+            context.append("an older age group")
+        elif profile.age < 30:
+            context.append("a younger age group")
+    return context
 
 
 def deterministic_assessment(
@@ -226,70 +282,131 @@ def deterministic_assessment(
     if flags["weakness"]:
         described.append("weakness")
     symptom_text = ", ".join(described) or "the symptoms you described"
+    context = _reported_context(profile)
 
-    summary = (
-        f"Based on the clinical details you provided, your symptom pattern "
-        f"({symptom_text}) is classified here as {band} concern for further "
-        f"clinical discussion. This classification uses only what you "
-        f"reported"
-    )
+    summary = f"You reported {symptom_text}."
+    if context:
+        summary += " You also described " + ", ".join(context) + "."
     if facts["mri_available"]:
-        summary += " and the MRI findings supplied with this request"
+        summary += (
+            " The MRI model output supplied with this request is summarized "
+            "below and was used only as context, not as a diagnosis."
+        )
+    else:
+        summary += (
+            " No MRI image was supplied, so this summary uses only the "
+            "clinical details you entered."
+        )
     summary += (
-        ". A pattern like this can fluctuate; an unreliable time-to-severe "
-        "estimate cannot be given from these inputs alone. A clinician needs "
-        "to confirm what is causing the symptoms. "
-        + DISCLAIMER
+        f" Taking these details together, this report classifies the pattern "
+        f"as {band} concern for further clinical discussion. This band is a "
+        f"transparent rule applied to what you reported; it is not a validated "
+        f"risk score, and it cannot establish the cause of the symptoms or "
+        f"predict how they will change. The course of a spine symptom pattern "
+        f"can remain stable, fluctuate, or change gradually, and it is often "
+        f"shaped by factors a clinician can assess in person, such as "
+        f"examination findings, function, sleep, activity tolerance and "
+        f"response to simple care. The most useful next step is to review "
+        f"these details with a clinician who can examine you and decide "
+        f"whether further tests are needed. " + DISCLAIMER
     )
 
     patterns: list[str] = []
     if flags["radiation"] and (flags["numbness"] or flags["tingling"] or flags["weakness"]):
-        patterns.append("a nerve-root irritation pattern to discuss with a clinician")
+        patterns.append(
+            "a nerve-root irritation pattern — pain radiating into the leg "
+            "with sensory or strength changes — that a clinician may want to "
+            "assess with an examination and a careful symptom history"
+        )
     elif flags["numbness"] or flags["tingling"]:
-        patterns.append("a sensory-change pattern to discuss with a clinician")
+        patterns.append(
+            "a sensory-change pattern — numbness or tingling — that is worth "
+            "discussing so a clinician can map its distribution and check "
+            "nerve function"
+        )
+    if flags["weakness"]:
+        patterns.append(
+            "reported weakness, which needs an in-person examination to "
+            "confirm whether it is true muscle weakness and which nerve or "
+            "level may be involved"
+        )
     if facts["pain_years"] is not None and facts["pain_years"] >= 5:
-        patterns.append("a persistent low-back symptom pattern")
-    if not patterns:
-        patterns.append("a non-specific low-back symptom pattern needing clinical correlation")
+        patterns.append(
+            "a persistent low-back symptom pattern, where the clinician may "
+            "focus on function, activity tolerance and what has or has not "
+            "helped over time"
+        )
+    if flags["red_flags"]:
+        patterns.append(
+            "reported red-flag features, which take priority over the "
+            "longitudinal question and need prompt clinical assessment"
+        )
     if facts["mri_available"]:
-        patterns.append("MRI context is included below; it does not by itself establish a diagnosis")
+        patterns.append(
+            "MRI model context is listed below; it can support a clinical "
+            "discussion but does not by itself establish a diagnosis"
+        )
+    if len(patterns) < 2:
+        patterns.append(
+            "a non-specific low-back symptom pattern that needs clinical "
+            "correlation, because the reported details alone do not localize "
+            "a cause"
+        )
 
     trajectory = (
         "The available information supports only a qualitative outlook: "
-        "symptoms may remain stable, fluctuate, or gradually change."
+        "symptoms may remain stable, fluctuate, or change gradually. "
+        "Function, sleep, activity tolerance and response to simple care can "
+        "influence the course, and these are best reviewed in person."
     )
     if band == "high":
         trajectory = (
             "The reported pattern warrants prompt clinical review; symptoms "
-            "should not be assumed to be harmless or self-limiting."
+            "should not be assumed to be harmless or self-limiting. A "
+            "clinician should assess the reported red flags or weakness "
+            "directly before any watch-and-wait approach. The longer-term "
+            "course can still vary and needs to be reassessed after that "
+            "review."
         )
     elif band == "low":
-        trajectory = "The reported pattern appears lower-concern, but new or worsening symptoms should be reassessed."
+        trajectory = (
+            "The reported pattern appears lower-concern, but new or worsening "
+            "symptoms should be reassessed. It may remain stable or fluctuate "
+            "with activity, sleep and load, so a symptom diary can make any "
+            "change easier to discuss."
+        )
 
     precautions = [
         "Keep a simple symptom diary (pain level, activities, numbness, tingling) to share with your clinician.",
         "Avoid prolonged sitting or heavy lifting that clearly worsens symptoms; stay gently active within a comfortable range.",
         "Seek prompt medical assessment for new leg weakness, bowel or bladder changes, fever, or pain after significant trauma.",
+        "Bring any previous imaging and a list of current medicines to the appointment so the clinician can compare them with your history.",
+        "Ask which warning signs should prompt same-day care, given your own symptom pattern.",
     ]
     meds = [
         "Whether a pain reliever or anti-inflammatory is appropriate for you — ask your clinician.",
         "Whether any medicine you already take affects the choice of pain treatment — ask your clinician.",
+        "Whether a medicine needs review because of stomach, kidney, heart or sleep concerns — ask your clinician.",
         "Non-drug options (physiotherapy, activity pacing, sleep and stress management) to discuss with your clinician.",
     ]
 
     rationale = [f"Input used: {reason}." for reason in reasons]
     limitations = [
         "The classification is a transparent heuristic on self-reported inputs, not a validated risk model.",
-        "No numeric probability, percentage, grade or year-to-severe estimate is produced.",
+        "No numeric probability, percentage, future grade or year-to-severe estimate is produced.",
     ]
     if not facts["mri_available"]:
         limitations.append("No imaging was provided, so no imaging findings were used.")
     else:
         limitations.append("MRI findings were supplied as context; the LLM did not receive image pixels.")
+    if not flags["weakness"] and not flags["red_flags"]:
+        limitations.append("No weakness or red-flag features were reported; this does not exclude them.")
 
     report = "\n".join([
         "LONGITUDINAL CLINICAL SUMMARY (research prototype)",
         f"Concern band: {band}",
+        f"Reported symptoms: {symptom_text}",
+        ("Reported context: " + " | ".join(context)) if context else "Reported context: not enough detail",
         f"Plain-language summary: {summary}",
         "Patterns to discuss: " + " | ".join(patterns),
         f"Qualitative trajectory: {trajectory}",
@@ -374,13 +491,38 @@ def assess_longitudinal_clinical(
         )
         return fallback
 
+    # Keep the answer complete: if the model omitted a section, use the
+    # deterministic, evidence-grounded version rather than returning a gap.
+    if not patterns:
+        patterns = list(fallback.patterns_to_discuss)
+    if not trajectory:
+        trajectory = fallback.trajectory
+    if not precautions:
+        precautions = list(fallback.precautions)
+    if not meds:
+        meds = list(fallback.medication_topics)
+
     band, reasons = _heuristic_band(facts)
     rationale = [f"Input used: {reason}." for reason in reasons]
     limitations = list(fallback.limitations)
     limitations.append("The narrative was written by an LLM from the listed facts; it is not a clinical diagnosis.")
+    flags = facts["symptom_flags"]
+    described = []
+    if flags["radiation"]:
+        described.append("pain that radiates beyond the low back")
+    if flags["numbness"]:
+        described.append("numbness")
+    if flags["tingling"]:
+        described.append("tingling")
+    if flags["weakness"]:
+        described.append("weakness")
+    symptom_text = ", ".join(described) or "the symptoms you described"
+    context = _reported_context(profile)
     report = "\n".join([
         "LONGITUDINAL CLINICAL SUMMARY (research prototype)",
         f"Concern band: {band}",
+        f"Reported symptoms: {symptom_text}",
+        ("Reported context: " + " | ".join(context)) if context else "Reported context: not enough detail",
         f"Plain-language summary: {summary}",
         "Patterns to discuss: " + " | ".join(patterns),
         f"Qualitative trajectory: {trajectory}",

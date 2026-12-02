@@ -280,6 +280,9 @@ Response fields (extends the shared safety contract):
 | `medication_topics` | Questions to ask a clinician about medicines. No drug names or doses. |
 | `mri_findings` | Findings derived from a real MRI when one was uploaded. |
 | `mri_findings_used`, `vision_used` | Whether the image branch ran. |
+| `input_image_data_url` | Uploaded MRI as an RGB PNG data URL. Empty when no file was sent. |
+| `segmentation_image_data_url` | U-Net segmentation overlay as a PNG data URL. Empty when no file was sent or segmentation is unavailable. |
+| `annotated_image_data_url` | MRI with detected blocks + landmarks drawn, as a PNG data URL. Empty when no file was sent. |
 | `report_text` | Full plain-language report, ready to display or store. |
 | `disclaimer`, `limitations`, `rationale` | Safety context and inputs used. |
 | `source`, `llm_used`, `llm_model`, `errors` | Provenance and fallback diagnostics. |
@@ -297,15 +300,20 @@ async function longitudinal({ file = null, clinical, useLlm = true }) {
   });
   const body = await r.json();
   if (!r.ok) throw new Error(`${r.status}: ${body.detail || "request failed"}`);
-  return body; // show body.summary + body.report_text
+  return body; // show body.summary + body.report_text + the MRI images
 }
 ```
 
 Display rules for this mode:
 
+- When a file was sent, show `input_image_data_url`,
+  `segmentation_image_data_url` and `annotated_image_data_url` together before
+  the prose. They come from the same single vision pass used for the findings,
+  so no second upload is needed.
 - Show `summary` first, then `patterns_to_discuss`, `trajectory`,
   `precautions`, and `medication_topics`.
-- Show `report_text` in a collapsible "Full report" section.
+- Show the complete `report_text` in an always-visible section (or a collapsed
+  section that the user can open). Do not truncate it.
 - Show `mri_findings` only when `mri_findings_used` is `true`.
 - Never turn `severity_band` into a percentage, grade, diagnosis, drug
   recommendation or "you have X years left" statement. The API deliberately

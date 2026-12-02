@@ -340,7 +340,10 @@ Returns `summary`, `severity_band` (`low|moderate|high|indeterminate`, a
 transparent heuristic), `patterns_to_discuss`, `trajectory`, `precautions`,
 `medication_topics`, optional `mri_findings`, `report_text`, `disclaimer`,
 `limitations`, `rationale`, and provenance (`source`, `llm_used`, `llm_model`,
-`errors`). `overall_risk` is always `null` and `numeric_model_available`
+`errors`). When a file is supplied it also returns
+`input_image_data_url`, `segmentation_image_data_url` and
+`annotated_image_data_url` from the same vision pass. `overall_risk` is
+always `null` and `numeric_model_available`
 always `false`: this endpoint deliberately emits **no** probability,
 percentage, year-to-severe number, named drug or dose. With an MRI file but no
 loaded vision model it returns `503` instead of inventing findings.

@@ -194,7 +194,24 @@
     <div id="lngStatus" class="note"></div>
 
     <div id="lngResult" style="display:none;margin-top:16px">
-      <h2>Plain-language answer</h2>
+      <h2>MRI images used <span id="lngImageBadge" class="badge"></span></h2>
+      <div id="lngImages" class="gallery" style="display:none">
+        <figure>
+          <img id="lngInputImage" alt="Input MRI">
+          <figcaption>Input MRI</figcaption>
+        </figure>
+        <figure>
+          <img id="lngSegImage" alt="Segmented MRI">
+          <figcaption>Segmented input</figcaption>
+        </figure>
+        <figure>
+          <img id="lngAnnotatedImage" alt="Annotated MRI">
+          <figcaption>Annotated input</figcaption>
+        </figure>
+      </div>
+      <div class="note" id="lngImagesNote"></div>
+
+      <h2 style="margin-top:16px">Plain-language answer</h2>
       <div id="lngSummary" class="answer"></div>
       <div class="grid two" style="margin-top:14px">
         <div><h2 style="font-size:13px;color:var(--muted)">Patterns to discuss with a clinician</h2><ul id="lngPatterns" class="compact"></ul></div>
@@ -205,10 +222,8 @@
         <div><h2 style="font-size:13px;color:var(--muted)">Medication topics for your clinician</h2><ul id="lngMeds" class="compact"></ul></div>
       </div>
       <div class="note" id="lngMriNote"></div>
-      <details style="margin-top:12px">
-        <summary>Full report (plain language)</summary>
-        <pre id="lngReport"></pre>
-      </details>
+      <h2 style="font-size:13px;color:var(--muted);margin-top:16px">Complete report</h2>
+      <pre id="lngReport"></pre>
       <div class="note" id="lngDisclaimer"></div>
     </div>
   </section>
@@ -609,6 +624,30 @@ $("lngRun").addEventListener("click", async () => {
     if (!r.ok) throw new Error(b.detail || ("HTTP " + r.status));
 
     $("lngResult").style.display = "block";
+
+    const imageItems = [
+      ["lngInputImage", b.input_image_data_url],
+      ["lngSegImage", b.segmentation_image_data_url],
+      ["lngAnnotatedImage", b.annotated_image_data_url],
+    ];
+    let imageCount = 0;
+    for (const [id, url] of imageItems) {
+      const img = $(id);
+      const fig = img.closest("figure");
+      img.src = url || "";
+      fig.style.display = url ? "" : "none";
+      if (url) imageCount += 1;
+    }
+    $("lngImages").style.display = imageCount ? "grid" : "none";
+    $("lngImagesNote").textContent = imageCount
+      ? "Input, segmented and annotated images come from the same real MRI analysis used for the findings above."
+      : "No MRI image was supplied, so there are no images to show. The assessment uses clinical inputs only.";
+    const imgBadge = $("lngImageBadge");
+    imgBadge.textContent = imageCount
+      ? imageCount + " image" + (imageCount === 1 ? "" : "s")
+      : "no image";
+    imgBadge.className = "badge " + (imageCount ? "ok" : "");
+
     $("lngSummary").textContent = b.summary || "";
     $("lngTrajectory").textContent = b.trajectory || "";
     fillList("lngPatterns", b.patterns_to_discuss);

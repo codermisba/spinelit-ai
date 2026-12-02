@@ -166,6 +166,12 @@ class ClinicalLongitudinalAssessment(BaseModel):
     mri_findings: list[str] = Field(default_factory=list)
     mri_findings_used: bool = False
     vision_used: bool = False
+    # PNG data URLs returned only when a real MRI file was supplied.  They let
+    # the UI show the same input / segmentation / annotation trio as
+    # ``/api/analyze`` without a second upload.
+    input_image_data_url: str = ""
+    segmentation_image_data_url: str = ""
+    annotated_image_data_url: str = ""
     model_status: dict = Field(default_factory=dict)
     rationale: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)

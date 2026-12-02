@@ -60,6 +60,11 @@ def test_deterministic_clinical_summary_is_grounded_and_safe():
     assert out.overall_risk is None
     assert out.numeric_model_available is False
     assert out.report_text.startswith("LONGITUDINAL CLINICAL SUMMARY")
+    assert "Reported symptoms:" in out.report_text
+    assert "Qualitative trajectory:" in out.report_text
+    assert len(out.summary.split()) >= 80       # detailed, not a one-liner
+    assert len(out.patterns_to_discuss) >= 2
+    assert len(out.precautions) >= 4
     assert validate_clinical_text(out.summary + " " + out.report_text) == []
 
 
@@ -77,9 +82,18 @@ def test_red_flags_raise_concern_band():
     assert "prompt clinical review" in out.trajectory.lower()
 
 
+def test_severe_mri_finding_raises_the_concern_band():
+    out = assess_longitudinal_clinical(
+        _profile(), ["L4/5: Pfirrmann V (Severe)"], use_llm=False)
+    assert out.severity_band == "high"
+    assert "severely graded" in out.report_text
+
+
 def test_validate_clinical_text_rejects_unsafe_claims():
     assert validate_clinical_text("In 3 years it will become severe.")  # timeline
+    assert validate_clinical_text("In three years it will become severe.")  # timeline
     assert validate_clinical_text("There is a 60% chance of progression.")  # percent
+    assert validate_clinical_text("There is a sixty percent chance.")  # percent
     assert validate_clinical_text("Take ibuprofen 200mg daily.")  # drug + dose
     assert validate_clinical_text("You have degenerative disc disease.")  # diagnosis
     assert validate_clinical_text("This confirms the diagnosis.")  # certainty
@@ -94,6 +108,8 @@ def test_llm_success_is_used(monkeypatch):
         def complete_json(self, prompt, response_schema=None):
             assert "numbness" in prompt
             assert "numeric_time_to_severe_available" in prompt
+            assert "8 to 12 sentences" in prompt
+            assert "Clearly separate" in prompt
             return {
                 "summary": "Your symptom pattern may be worth discussing with a clinician and needs review, not a diagnosis.",
                 "patterns_to_discuss": ["a nerve-root irritation pattern to discuss"],
@@ -159,6 +175,9 @@ def test_api_clinical_only_without_file():
     assert body["overall_risk"] is None
     assert body["report_text"]
     assert body["disclaimer"]
+    assert body["input_image_data_url"] == ""
+    assert body["segmentation_image_data_url"] == ""
+    assert body["annotated_image_data_url"] == ""
 
 
 def test_api_rejects_invalid_clinical_json():
@@ -203,7 +222,11 @@ def test_api_with_mri_includes_real_findings(monkeypatch):
             return {"loaded": True, "model_version": "test"}
 
         def analyze_full(self, image, image_name, explain=True):
-            return {"card": card}
+            return {
+                "card": card,
+                "annotated_image": image.copy(),
+                "segmentation_image": image.copy(),
+            }
 
     monkeypatch.setattr("api_server._ENGINE", FakeEngine())
     r = client.post(
@@ -218,6 +241,9 @@ def test_api_with_mri_includes_real_findings(monkeypatch):
     assert any("L2/3" in f for f in body["mri_findings"])
     assert "MRI findings used:" in body["report_text"]
     assert body["overall_risk"] is None
+    for field in ("input_image_data_url", "segmentation_image_data_url",
+                  "annotated_image_data_url"):
+        assert body[field].startswith("data:image/png;base64,"), field
 
 
 def test_ui_exposes_clinical_only_question_and_endpoint():
@@ -227,4 +253,8 @@ def test_ui_exposes_clinical_only_question_and_endpoint():
     assert 'name="hasMri"' in html
     assert 'id="lngRun"' in html
     assert "/api/longitudinal/clinical" in html
+    assert 'id="lngInputImage"' in html
+    assert 'id="lngSegImage"' in html
+    assert 'id="lngAnnotatedImage"' in html
+    assert "Complete report" in html
     assert 'id="mock"' not in html

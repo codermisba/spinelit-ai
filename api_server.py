@@ -662,6 +662,9 @@ async def longitudinal_clinical(
     mri_findings: list[str] = []
     vision_used = False
     model_status: dict = {}
+    input_image_data_url = ""
+    segmentation_image_data_url = ""
+    annotated_image_data_url = ""
     if file is not None and file.filename:
         engine = _get_engine()
         if not engine.available:
@@ -684,6 +687,15 @@ async def longitudinal_clinical(
         mri_findings = findings_from_evidence(result["card"])
         vision_used = True
         model_status = engine.status()
+        # Reuse the artefacts from the same vision pass: no second upload and
+        # no second model run.  Missing optional artefacts stay empty strings.
+        input_image_data_url = _png_data_url(image)
+        annotated = result.get("annotated_image")
+        if annotated is not None:
+            annotated_image_data_url = _png_data_url(annotated)
+        segmentation_image = result.get("segmentation_image")
+        if segmentation_image is not None:
+            segmentation_image_data_url = _png_data_url(segmentation_image)
 
     assessment = await run_in_threadpool(
         assess_longitudinal_clinical,
@@ -697,6 +709,9 @@ async def longitudinal_clinical(
     assessment.vision_used = vision_used
     assessment.model_status = model_status
     assessment.horizon_years = profile.years_ahead
+    assessment.input_image_data_url = input_image_data_url
+    assessment.segmentation_image_data_url = segmentation_image_data_url
+    assessment.annotated_image_data_url = annotated_image_data_url
     return assessment
 
 

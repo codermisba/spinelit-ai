@@ -254,7 +254,8 @@ frontend over HTTPS:
   grounded plain-language `explanation` (LLM via Gemini then OpenRouter when a
   key is set, otherwise deterministic), report and model version
 - `POST /api/longitudinal/clinical` — clinical-only or MRI-enriched longitudinal
-  LLM report (severity band, outlook, precautions, medication topics to discuss)
+  LLM report (severity band, outlook, precautions, medication topics to discuss).
+  With an MRI file it also returns the input, segmentation and annotated images.
 - `GET  /api/segmentation/samples` — real held-out segmentation overlays for
   the frontend test gallery
 - `GET  /ui` — bundled single-page frontend (`examples/frontend_demo.html`)
