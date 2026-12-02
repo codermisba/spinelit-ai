@@ -312,14 +312,16 @@ GEMINI_REST_URL = (
 # OpenRouter's `openrouter/free` slug routes each request to an available
 # free model.  Most free models use reasoning tokens, which count against the
 # output budget; a small budget returns finish_reason="length" with no visible
-# content.  Keep a generous cap, cap reasoning effort, and retry non-router
-# free slugs if the router still returns an unusable response.
+# content.  Disable reasoning by default, keep a generous visible-output cap,
+# and fail over to known free models if the router still returns no content.
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
 OPENROUTER_FALLBACK_MODELS = [
     m.strip() for m in os.environ.get(
         "OPENROUTER_FALLBACK_MODELS",
-        "google/gemma-4-31b-it:free,liquid/lfm-3-1.7b:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free,"
+        "recursive/flint-v1.0:free,"
+        "google/gemma-4-31b-it:free",
     ).split(",") if m.strip()
 ]
 OPENROUTER_REST_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -337,9 +339,10 @@ def _env_int(name: str, default: int) -> int:
 
 
 OPENROUTER_MAX_TOKENS = _env_int("OPENROUTER_MAX_TOKENS", 3000)
-OPENROUTER_TIMEOUT = _env_int("OPENROUTER_TIMEOUT", 30)
+OPENROUTER_TIMEOUT = _env_int("OPENROUTER_TIMEOUT", 20)
+OPENROUTER_DEADLINE = _env_int("OPENROUTER_DEADLINE", 45)
 OPENROUTER_REASONING_EFFORT = os.environ.get(
-    "OPENROUTER_REASONING_EFFORT", "minimal").strip().lower()
+    "OPENROUTER_REASONING_EFFORT", "none").strip().lower()
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_MODEL = "llama3.2:3b"          # local fallback (no API key needed)

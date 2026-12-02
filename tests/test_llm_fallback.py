@@ -54,9 +54,9 @@ def test_openrouter_defaults_to_free_router_with_json_mode(monkeypatch):
     ) == {"ok": True}
     assert seen[0]["model"] == "openrouter/free"
     assert seen[0]["response_format"] == {"type": "json_object"}
-    # Free models spend reasoning tokens from this same budget; keep it high.
+    # Keep a large visible-output budget and turn reasoning off by default.
     assert seen[0]["max_tokens"] >= 3000
-    assert seen[0]["reasoning"] == {"effort": "minimal"}
+    assert seen[0]["reasoning"] == {"effort": "none"}
 
 
 def test_openrouter_retries_another_free_model_on_503(monkeypatch):
@@ -77,7 +77,7 @@ def test_openrouter_retries_another_free_model_on_503(monkeypatch):
     client = llm.make_client("openrouter")
     assert client.complete_text("hello") == "done"
     assert models[0] == "openrouter/free"
-    assert models[1] == "google/gemma-4-31b-it:free"
+    assert models[1] == "nvidia/nemotron-3-ultra-550b-a55b:free"
 
 
 def test_openrouter_reports_reasoning_budget_diagnostics(monkeypatch):

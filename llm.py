@@ -49,6 +49,7 @@ from config import (
     OPENROUTER_API_KEY,
     OPENROUTER_APP_TITLE,
     OPENROUTER_APP_URL,
+    OPENROUTER_DEADLINE,
     OPENROUTER_FALLBACK_MODELS,
     OPENROUTER_MAX_TOKENS,
     OPENROUTER_MODEL,
@@ -243,9 +244,10 @@ class OpenRouterClient(_BaseClient):
     itself returns an unusable response.
 
     Free models often use reasoning tokens, which share the output token
-    budget with the visible answer. We cap reasoning effort and keep a large
-    token budget so the response does not end with empty content and
-    ``finish_reason="length"``.
+    budget with the visible answer. Reasoning is disabled by default and the
+    token budget stays generous, so a response does not end with empty content
+    and ``finish_reason="length"``. A total deadline keeps one slow model from
+    consuming the whole HTTP request.
     """
 
     def __init__(self, api_key: str | None = None, model: str | None = None,
@@ -259,6 +261,7 @@ class OpenRouterClient(_BaseClient):
             )
         self.model = model or os.environ.get("OPENROUTER_MODEL", OPENROUTER_MODEL)
         self.timeout = OPENROUTER_TIMEOUT
+        self.deadline = OPENROUTER_DEADLINE
         self.max_tokens = OPENROUTER_MAX_TOKENS
         self.reasoning_effort = OPENROUTER_REASONING_EFFORT
         fallbacks = (
@@ -291,7 +294,12 @@ class OpenRouterClient(_BaseClient):
             "X-OpenRouter-Experimental-Metadata": "enabled",
         }
         errors: list[str] = []
+        deadline = time.monotonic() + self.deadline
         for model in self.models:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                errors.append("deadline reached before trying the next model")
+                break
             body = dict(payload, model=model)
             request = urllib.request.Request(
                 OPENROUTER_REST_URL,
@@ -300,7 +308,8 @@ class OpenRouterClient(_BaseClient):
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                timeout = max(1.0, min(self.timeout, remaining))
+                with urllib.request.urlopen(request, timeout=timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 if not isinstance(data, dict):
                     raise ValueError("response was not a JSON object")
