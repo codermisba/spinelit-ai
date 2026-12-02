@@ -14,7 +14,9 @@ from PIL import Image
 import llm
 from api_server import app
 from longitudinal_clinical import (
+    _prompt_facts,
     assess_longitudinal_clinical,
+    build_facts,
     validate_clinical_text,
 )
 from schemas import ClinicalLongitudinalInput
@@ -89,6 +91,15 @@ def test_severe_mri_finding_raises_the_concern_band():
     assert "severely graded" in out.report_text
 
 
+def test_prompt_facts_replace_numeric_timelines():
+    facts = build_facts(_profile())
+    prompt_facts = _prompt_facts(facts)
+    assert "pain_years" not in prompt_facts
+    assert "horizon_years" not in prompt_facts
+    assert prompt_facts["pain_duration"].startswith("a symptom course")
+    assert "never state a number of years" in prompt_facts["outlook_horizon"]
+
+
 def test_validate_clinical_text_rejects_unsafe_claims():
     assert validate_clinical_text("In 3 years it will become severe.")  # timeline
     assert validate_clinical_text("In three years it will become severe.")  # timeline
@@ -97,6 +108,8 @@ def test_validate_clinical_text_rejects_unsafe_claims():
     assert validate_clinical_text("Take ibuprofen 200mg daily.")  # drug + dose
     assert validate_clinical_text("You have degenerative disc disease.")  # diagnosis
     assert validate_clinical_text("This confirms the diagnosis.")  # certainty
+    assert validate_clinical_text(
+        "You have reported low back pain radiating to the leg.") == []
     assert validate_clinical_text(
         "The pattern may fluctuate and needs clinician review.") == []
 

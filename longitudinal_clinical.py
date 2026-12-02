@@ -71,11 +71,16 @@ STRICT RULES:
 - Do NOT state any number of years to severe, any percentage, any probability,
   any numeric risk score, or any future grade. Describe the trajectory
   qualitatively (for example: "stable", "slowly changing", "may fluctuate").
-  Do not restate pain duration as a number of years either.
+  Never write a number (digits or words such as "three") immediately before
+  "year" or "years". If duration matters, say "over a prolonged period". Never
+  mention the outlook horizon as a number.
+- Use "you reported ..." for symptoms. Do not use "you have ..." to state a
+  diagnosis or name a disease as confirmed.
 - You may reference an MRI finding's level and reported grade ONLY as model
   context, never as a prediction of what will happen.
-- Do NOT name any medication, dose, brand, supplement or prescription. The
-  medication section must only list questions to ask a clinician about.
+- Do NOT name any medication, dose, brand, supplement or prescription, even as
+  an example. The medication section must only list questions to ask a
+  clinician about, such as whether a pain reliever is appropriate.
 - If red flags are present, say the person should seek prompt clinical review.
 - End the summary by saying this is a research-prototype estimate that needs
   clinician review and is not a diagnosis.
@@ -115,8 +120,12 @@ _FORBIDDEN_TEXT = [
         r"\b(?:ibuprofen|paracetamol|acetaminophen|naproxen|diclofenac|"
         r"prednisone|gabapentin|opioid|codeine|morphine)\b", re.I),
      "named medication"),
-    (re.compile(r"\b(?:you have|you are diagnosed with|this confirms|definitely)\b", re.I),
+    (re.compile(r"\b(?:you are diagnosed with|this confirms|definitely)\b", re.I),
      "diagnostic certainty"),
+    (re.compile(
+        r"\byou have (?:a |an )?(?:diagnosis|degenerative|disc herniation|"
+        r"herniated disc|spinal stenosis|arthritis|disease|disorder)\b", re.I),
+     "diagnosis"),
 ]
 
 
@@ -238,6 +247,34 @@ def _heuristic_band(facts: dict[str, Any]) -> tuple[str, list[str]]:
     return "low", reasons
 
 
+def _duration_phrase(pain_years: Optional[float]) -> str:
+    """Qualitative duration for prompts/reports; never a numeric timeline."""
+    if pain_years is None:
+        return "not stated"
+    if pain_years < 1:
+        return "a recent onset of symptoms"
+    if pain_years < 5:
+        return "a symptom course lasting beyond the first few months"
+    return "long-standing symptoms"
+
+
+def _prompt_facts(facts: dict[str, Any]) -> dict[str, Any]:
+    """Facts for the LLM with numeric timelines replaced by qualitative text.
+
+    A raw ``pain_years``/``horizon_years`` value invites the model to write
+    "in 3 years", which the safety validator must reject. The deterministic
+    code still uses the numeric values internally.
+    """
+    prompt_facts = dict(facts)
+    prompt_facts["pain_duration"] = _duration_phrase(facts.get("pain_years"))
+    prompt_facts.pop("pain_years", None)
+    prompt_facts.pop("horizon_years", None)
+    prompt_facts["outlook_horizon"] = (
+        "qualitative only; never state a number of years"
+    )
+    return prompt_facts
+
+
 def _reported_context(profile: ClinicalLongitudinalInput) -> list[str]:
     """Qualitative descriptions of reported inputs, never a numeric timeline."""
     context: list[str] = []
@@ -249,12 +286,7 @@ def _reported_context(profile: ClinicalLongitudinalInput) -> list[str]:
         else:
             context.append("a self-rated pain level in the low range")
     if profile.pain_years is not None:
-        if profile.pain_years < 1:
-            context.append("a recent onset of symptoms")
-        elif profile.pain_years < 5:
-            context.append("a symptom course lasting beyond the first few months")
-        else:
-            context.append("long-standing symptoms")
+        context.append(_duration_phrase(profile.pain_years))
     if profile.age is not None:
         if profile.age >= 60:
             context.append("an older age group")
@@ -453,7 +485,9 @@ def assess_longitudinal_clinical(
     facts = build_facts(profile, mri_findings)
     import llm
     answer, client, used_provider, provider_errors = llm.complete_with_fallback(
-        PROMPT.format(facts=json.dumps(facts, indent=2, default=str)),
+        PROMPT.format(
+            facts=json.dumps(_prompt_facts(facts), indent=2, default=str)
+        ),
         response_schema=RESPONSE_SCHEMA,
         provider=provider,
         as_json=True,
