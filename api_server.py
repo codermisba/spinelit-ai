@@ -136,16 +136,23 @@ _ENGINE: Optional[vision_engine.VisionEngine] = None
 _ENGINE_LOCK = threading.Lock()
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    """Warm the vision engine at startup (non-fatal on failure)."""
-    logger.info("Spine API %s starting. registry=%s",
-                APP_VERSION, weights.cache_config_summary())
+def _warm_vision_engine() -> None:
+    """Load the model off the startup path so health checks stay fast."""
     try:
         engine = _get_engine()
         logger.info("Vision engine loaded: %s", engine.status())
-    except Exception as exc:  # noqa: BLE001 - startup must not crash without weights
+    except Exception as exc:  # noqa: BLE001 - serving must not crash without weights
         logger.warning("Vision engine failed to load (serving without model): %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Start the vision warmup in the background; never block readiness on it."""
+    logger.info("Spine API %s starting. registry=%s",
+                APP_VERSION, weights.cache_config_summary())
+    threading.Thread(
+        target=_warm_vision_engine, name="vision-warmup", daemon=True,
+    ).start()
     yield
 
 
@@ -366,7 +373,6 @@ class AnalyzeResponse(DecisionSupportResult):
 
 @app.get("/")
 def root():
-    engine = _get_engine()
     return {
         "service": "Spine MRI Decision Support API",
         "version": APP_VERSION,
@@ -376,7 +382,7 @@ def root():
         "frontend_integration": "/integration",
         "endpoints": ["/api/health", "/api/analyze", "/api/longitudinal/clinical",
                       "/ui", "/integration", "/api/segmentation/samples"],
-        "vision": engine.status(),
+        "vision": _vision_status_snapshot(),
         "registry": weights.cache_config_summary(),
         "gemini_configured": _gemini_configured(),
         "openrouter_configured": _openrouter_configured(),
@@ -476,13 +482,30 @@ def segmentation_sample(filename: str):
         status_code=404, content={"detail": "Sample not found."})
 
 
+def _vision_status_snapshot() -> dict:
+    """Return health immediately, even while the model is still warming."""
+    engine = _ENGINE
+    if engine is None:
+        return {
+            "loaded": False,
+            "warming": True,
+            "tasks": {},
+            "ddd_available": False,
+            "error": "Vision model is still loading.",
+        }
+    status = engine.status()
+    status["warming"] = False
+    return status
+
+
 @app.get("/api/health")
 def health():
-    engine = _get_engine()
+    vision = _vision_status_snapshot()
     return {
         "status": "ok",
+        "ready": bool(vision.get("loaded")),
         "version": APP_VERSION,
-        "vision": engine.status(),
+        "vision": vision,
         "registry": weights.cache_config_summary(),
         "mock_fallback_allowed": ALLOW_MOCK_FALLBACK,
         "gemini_configured": _gemini_configured(),

@@ -59,15 +59,27 @@ not need a second request to render them.
 | Warm analyze | ~5–15 s on the free CPU instance (single image). |
 
 Call `GET /api/health` on page load (or before enabling the submit button) and
-show a "waking the model…" state until it succeeds.
+show a "waking the model…" state until it succeeds. The app now answers health
+checks immediately and warms the model in the background, so a cold start
+returns `200` with `ready: false` and `vision.warming: true` instead of timing
+out. A host restart can still briefly return an empty `502`/`503` page: retry
+those a few times instead of calling `response.json()` directly.
 
 ```js
 const API = "https://spine-mri-api.onrender.com";
 
 async function warmUp() {
-  const r = await fetch(`${API}/api/health`, { cache: "no-store" });
-  const health = await r.json();
-  return health.vision?.loaded === true;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const r = await fetch(`${API}/api/health`, { cache: "no-store" });
+    const text = await r.text();          // may be empty during a restart
+    if (text.trim()) {
+      const health = JSON.parse(text);
+      if (health.ready || health.vision?.loaded) return true;
+      if (health.vision?.warming) return false; // still loading, retry later
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+  }
+  return false;
 }
 ```
 
@@ -80,9 +92,11 @@ async function warmUp() {
 ```json
 {
   "status": "ok",
+  "ready": true,
   "version": "2.0.0",
   "vision": {
     "loaded": true,
+    "warming": false,
     "model_version": "20261109-145048",
     "ddd_available": true,
     "image_size": [256, 256],

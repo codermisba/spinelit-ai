@@ -176,7 +176,11 @@ for 512 MB→2 GB and real CPU if you want a responsive demo.
 Manual alternative: New **Web Service** → connect the repo → **Docker**
 runtime → add the same environment variables (`MODEL_ID`, `HF_TOKEN`, ...).
 Render sets `PORT` itself — the Dockerfile honours it. A health check on
-`/api/health` keeps the instance honest.
+`/api/health` keeps the instance honest. The app starts serving immediately
+and warms the vision model in a background thread, so a slow cold start or
+weight download cannot make Render's 5-second health check time out. During
+warmup `/api/health` returns `ready: false` and `vision.warming: true`; image
+endpoints stay unavailable until loading finishes.
 
 > Tip (any host): the images used for the demo are small sagittal lumbar MRIs
 > (single JPEG/PNG per request). CPU inference of the current
@@ -208,10 +212,11 @@ Service metadata (name, version, endpoints, model status, registry info).
 ```json
 {
   "status": "ok",
+  "ready": true,
   "version": "2.0.0",
   "vision": {
     "loaded": true, "checkpoint": "...", "model_version": "20261109-120000",
-    "image_size": 256,
+    "image_size": 256, "warming": false,
     "tasks": {"localization": true, "ddd": true, "seg": false},
     "ddd_available": true,
     "detector": {"loaded": false, "error": "no weights"},
@@ -225,6 +230,10 @@ Service metadata (name, version, endpoints, model status, registry info).
   "openrouter_configured": true
 }
 ```
+
+While the background warmup is still loading weights, `ready` is `false` and
+`vision.warming` is `true`. Health stays fast and returns HTTP `200` in either
+state; gate image endpoints on `ready`/`vision.loaded`, not on the HTTP status.
 
 `tasks.seg` refers to the segmentation head **inside** the shared checkpoint.
 The API also serves masks from a standalone U-Net (`checkpoints/segmentation.pth`

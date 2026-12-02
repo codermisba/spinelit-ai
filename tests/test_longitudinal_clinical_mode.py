@@ -257,4 +257,6 @@ def test_ui_exposes_clinical_only_question_and_endpoint():
     assert 'id="lngSegImage"' in html
     assert 'id="lngAnnotatedImage"' in html
     assert "Complete report" in html
+    assert "fetchJson" in html
+    assert "with an empty response" in html
     assert 'id="mock"' not in html

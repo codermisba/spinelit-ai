@@ -48,7 +48,19 @@ def test_health_reports_status_ok():
     body = r.json()
     assert body["status"] == "ok"
     assert "vision" in body
+    assert isinstance(body["ready"], bool)
     assert isinstance(body["gemini_configured"], bool)
+
+
+def test_health_is_non_blocking_while_engine_warms(monkeypatch):
+    """Render's 5-second health check must never wait for the vision warmup."""
+    monkeypatch.setattr(api_server, "_ENGINE", None)
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ready"] is False
+    assert body["vision"]["warming"] is True
+    assert api_server._ENGINE is None  # health did not trigger a blocking load
 
 
 def test_root_reports_service_metadata():

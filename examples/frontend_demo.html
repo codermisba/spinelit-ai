@@ -333,13 +333,51 @@ function baseUrl() {
   return $("api").value.trim().replace(/\/$/, "");
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Render can briefly return an empty 502/503 page while an instance restarts.
+// Retry those instead of failing with "Unexpected end of JSON input".
+async function fetchJson(url, options = {}, attempts = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const r = await fetch(url, options);
+      const text = await r.text();
+      let body = null;
+      if (text.trim()) {
+        try { body = JSON.parse(text); } catch (_) { body = null; }
+      }
+      if (r.ok && body !== null) return { r, b: body };
+      const detail = body && (body.detail || body.error);
+      lastErr = new Error(
+        detail ||
+        (text.trim()
+          ? "HTTP " + r.status + ": " + text.trim().slice(0, 160)
+          : "HTTP " + r.status + " with an empty response")
+      );
+      lastErr.status = r.status;
+      lastErr.body = body;
+      if (!(body === null && !r.ok)) break;
+    } catch (err) {
+      lastErr = err;
+    }
+    if (attempt < attempts) await sleep(1500 * attempt);
+  }
+  throw lastErr || new Error("Request failed");
+}
+
 async function checkHealth() {
   const base = baseUrl();
   setStatus("Checking API…");
   try {
-    const r = await fetch(base + "/api/health?ts=" + Date.now());
-    const b = await r.json();
+    const { b } = await fetchJson(base + "/api/health?ts=" + Date.now());
     const v = b.vision || {};
+    if (v.warming) {
+      setStatus("API is awake; the vision model is still warming up. Try again in a few seconds.");
+      return;
+    }
     setStatus(
       `API ok · version ${v.model_version || "?"} · model ` +
       `${v.loaded ? "loaded" : "NOT loaded"} · DDD ` +
@@ -357,9 +395,7 @@ async function loadGallery() {
   const box = $("gallery");
   box.innerHTML = '<div class="empty">Loading segmentation samples…</div>';
   try {
-    const r = await fetch(base + "/api/segmentation/samples?ts=" + Date.now());
-    const b = await r.json();
-    if (!r.ok) throw new Error(b.detail || ("HTTP " + r.status));
+    const { b } = await fetchJson(base + "/api/segmentation/samples?ts=" + Date.now());
     box.innerHTML = "";
     for (const s of (b.samples || [])) {
       const fig = document.createElement("figure");
@@ -618,11 +654,8 @@ $("lngRun").addEventListener("click", async () => {
   $("lngRun").disabled = true;
   setLngStatus("Preparing the longitudinal assessment…");
   try {
-    const r = await fetch(baseUrl() + "/api/longitudinal/clinical",
-                          { method: "POST", body: form });
-    const b = await r.json();
-    if (!r.ok) throw new Error(b.detail || ("HTTP " + r.status));
-
+    const { b } = await fetchJson(baseUrl() + "/api/longitudinal/clinical",
+                                  { method: "POST", body: form });
     $("lngResult").style.display = "block";
 
     const imageItems = [
@@ -694,15 +727,8 @@ $("run").addEventListener("click", async () => {
   $("run").disabled = true;
   setStatus("Uploading and analyzing… (CPU inference can take a few seconds)");
   try {
-    const r = await fetch(base + "/api/analyze", { method: "POST", body: form });
-    const b = await r.json();
-    if (!r.ok) {
-      setStatus(`HTTP ${r.status}: ${b.detail || "request failed"}`, "error");
-      if (b.model_status) {
-        $("raw").textContent = JSON.stringify(b, null, 2);
-      }
-      return;
-    }
+    const { b } = await fetchJson(base + "/api/analyze",
+                                  { method: "POST", body: form });
     renderResult(b);
     if (!b.mock_vision) {
       setStatus("Done — live model output · v" +
@@ -711,6 +737,10 @@ $("run").addEventListener("click", async () => {
     loadGallery();
   } catch (err) {
     setStatus("Request failed: " + err.message, "error");
+    const detail = err.body;
+    if (detail && detail.model_status) {
+      $("raw").textContent = JSON.stringify(detail, null, 2);
+    }
   } finally {
     $("run").disabled = false;
   }
